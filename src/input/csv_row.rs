@@ -1,11 +1,8 @@
-use std::num::ParseIntError;
-
 use serde::Deserialize;
-use thiserror::Error;
 
-use crate::domain::error::TxAmountError;
 use crate::domain::transaction::Transaction;
 use crate::domain::types::{ClientId, TxAmount, TxId};
+use crate::input::errors::RowError;
 
 /// One CSV input row, as untrimmed text borrowed from the record.
 #[derive(Debug, Clone, PartialEq, Deserialize)]
@@ -15,27 +12,6 @@ pub struct CsvRow<'a> {
     pub client: &'a str,
     pub tx: &'a str,
     pub amount: Option<&'a str>,
-}
-
-#[derive(Debug, Clone, PartialEq, Error)]
-pub enum RowError {
-    #[error("row has more fields than the header")]
-    ExtraFields,
-
-    #[error("unknown transaction type {0:?}")]
-    UnknownType(String),
-
-    #[error("invalid client ID: {0}")]
-    InvalidClient(ParseIntError),
-
-    #[error("invalid tx ID: {0}")]
-    InvalidTx(ParseIntError),
-
-    #[error("deposit or withdrawal without an amount")]
-    MissingAmount,
-
-    #[error(transparent)]
-    InvalidAmount(#[from] TxAmountError),
 }
 
 impl TryFrom<CsvRow<'_>> for Transaction {
@@ -78,6 +54,7 @@ fn parse_tx_amount(amount_text: Option<&str>) -> Result<TxAmount, RowError> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::domain::error::TxAmountError;
 
     fn create_row<'a>(tx_type: &'a str, amount_text: Option<&'a str>) -> CsvRow<'a> {
         CsvRow {

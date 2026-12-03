@@ -4,7 +4,8 @@ use csv::{ErrorKind, Position, Reader, ReaderBuilder, StringRecord};
 
 use crate::domain::transaction::Transaction;
 use crate::errors::ReadError;
-use crate::input::csv_row::{CsvRow, RowError};
+use crate::input::csv_row::CsvRow;
+use crate::input::errors::RowError;
 
 /// Transactions parsed from CSV text, one per row, read lazily from the source.
 pub(crate) struct CsvTransactions<R: Read> {

@@ -39,7 +39,7 @@ hello-world `main.rs`). Toolchain: rustc 1.97.1.
 | 2    | Transactions, deposit states, accounts, `TxError` | `domain/transaction.rs`, `account.rs`, `error.rs` |
 | 3    | `TxStore` trait and `MemoryStore`          | `domain/tx_store.rs`, `storage/memory_store.rs` |
 | 4    | `PaymentsEngine`                           | `domain/engine.rs`                              |
-| 5    | `CsvRow` → `Transaction`                   | `input/csv_row.rs`                              |
+| 5    | `CsvRow` → `Transaction`, `RowError`       | `input/csv_row.rs`, `input/errors.rs`           |
 | 6    | Ports: reader/writer traits and their errors | `pipeline.rs` (traits only), `errors.rs`      |
 | 7    | CSV readers                                | `input/csv_parse.rs`, `csv_stream_reader.rs`, `csv_file_reader.rs` |
 | 8    | CSV writer                                 | `output/csv_writer.rs`                          |
@@ -86,15 +86,16 @@ src/
   pipeline.rs        // PaymentProcessingPipeline + TransactionReader / AccountsWriter traits
   errors.rs          // ReadError, WriteError, PipelineError
   domain/{mod.rs, types.rs, transaction.rs, account.rs, engine.rs, tx_store.rs, error.rs}
-  input/{mod.rs, csv_row.rs, csv_parse.rs, csv_stream_reader.rs, csv_file_reader.rs}
+  input/{mod.rs, csv_row.rs, errors.rs, csv_parse.rs, csv_stream_reader.rs, csv_file_reader.rs}
   output/{mod.rs, csv_writer.rs}
   storage/{mod.rs, memory_store.rs}
 ```
 
-Two files are not listed in BR §7:
+Three files are not listed in BR §7:
 
 - `input/csv_parse.rs` holds the parsing loop that both readers share (BR §7: "Both readers use
   shared CSV parsing code"). Step 7 describes it.
+- `input/errors.rs` holds `RowError`, the errors of the input module. Step 5 describes it.
 - `errors.rs` holds the errors of the reader and writer ports and of the pipeline. Step 6
   describes it.
 
@@ -439,6 +440,8 @@ A dispute row may have no amount column at all (`dispute,1,1`) or an empty one
   treats a missing `Option` field as `None`. A blank amount (`"  "`) is trimmed to empty and
   counts as missing too.
 
+### input/errors.rs
+
 `RowError` (thiserror) lists why a row is bad:
 
 - `ExtraFields`: the row has more fields than the header (step 7 checks it);
@@ -505,7 +508,7 @@ holds only the traits and the `PaymentProcessingPipeline`.
 Two error types stay elsewhere:
 
 - `TxError` stays in `domain/error.rs`, because only the domain produces it.
-- `RowError` (step 5) stays in `input/csv_row.rs`, because it never leaves the input module.
+- `RowError` (step 5) stays in `input/errors.rs`, because it never leaves the input module.
   The readers turn it into `ReadError::BadRow`.
 
 `ReadError` deliberately has one fatal variant and one per-row variant. That split is how the
