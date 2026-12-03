@@ -1,6 +1,6 @@
 use std::io::Read;
 
-use csv::{ErrorKind, Position, Reader, ReaderBuilder, StringRecord};
+use csv::{ErrorKind, Position, Reader, ReaderBuilder, StringRecord, Trim};
 
 use crate::domain::transaction::Transaction;
 use crate::errors::ReadError;
@@ -10,32 +10,33 @@ use crate::input::errors::RowError;
 /// Transactions parsed from CSV text, one per row, read lazily from the source.
 pub(crate) struct CsvTransactions<R: Read> {
     csv_reader: Reader<R>,
-    headers: StringRecord,
     record: StringRecord,
 }
 
 impl<R: Read> CsvTransactions<R> {
-    /// Reads and trims the header row; rows may omit the trailing amount column.
-    pub(crate) fn new(source: R) -> Result<Self, ReadError> {
-        let mut csv_reader = ReaderBuilder::new().flexible(true).from_reader(source);
-        let mut headers = csv_reader.headers().map_err(create_read_error)?.clone();
-        headers.trim();
-        Ok(Self {
+    /// Trims the header row; rows may omit the trailing amount column.
+    pub(crate) fn new(source: R) -> Self {
+        let csv_reader = ReaderBuilder::new()
+            .flexible(true)
+            .trim(Trim::Headers)
+            .from_reader(source);
+
+        Self {
             csv_reader,
-            headers,
             record: StringRecord::new(),
-        })
+        }
     }
 
-    /// Parses the current record; fields stay borrowed from it and are trimmed on conversion.
-    fn parse_record(&self) -> Result<Transaction, ReadError> {
-        if self.record.len() > self.headers.len() {
+    /// Matches the current record to the header by name; fields stay untrimmed until conversion.
+    fn parse_record(&mut self) -> Result<Transaction, ReadError> {
+        let headers = self.csv_reader.headers().map_err(create_read_error)?;
+        if self.record.len() > headers.len() {
             return Err(self.create_bad_row(RowError::ExtraFields));
         }
 
         let row: CsvRow<'_> = self
             .record
-            .deserialize(Some(&self.headers))
+            .deserialize(Some(headers))
             .map_err(create_read_error)?;
 
         Transaction::try_from(row).map_err(|row_error| self.create_bad_row(row_error))

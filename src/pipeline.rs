@@ -7,9 +7,7 @@ use crate::errors::{PipelineError, ReadError, WriteError};
 
 /// Source of transactions, read in order.
 pub trait TransactionReader {
-    fn transactions(
-        self,
-    ) -> Result<impl Iterator<Item = Result<Transaction, ReadError>>, ReadError>;
+    fn transactions(self) -> impl Iterator<Item = Result<Transaction, ReadError>>;
 }
 
 /// Destination of the final account states.
@@ -43,7 +41,7 @@ impl<R: TransactionReader, W: AccountsWriter, S: TxStore> PaymentProcessingPipel
             mut engine,
         } = self;
 
-        for parsed_row in reader.transactions()? {
+        for parsed_row in reader.transactions() {
             Self::process_row(&mut engine, parsed_row)?;
         }
         writer.write(engine.accounts())?;
@@ -85,10 +83,8 @@ mod tests {
     }
 
     impl TransactionReader for ParsedRowsReader {
-        fn transactions(
-            self,
-        ) -> Result<impl Iterator<Item = Result<Transaction, ReadError>>, ReadError> {
-            Ok(self.parsed_rows.into_iter())
+        fn transactions(self) -> impl Iterator<Item = Result<Transaction, ReadError>> {
+            self.parsed_rows.into_iter()
         }
     }
 

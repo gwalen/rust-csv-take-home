@@ -28,9 +28,10 @@ impl FileOptimizedCsvReader {
     }
 
     /// Reads the file and returns the tx IDs that dispute rows point to, skipping bad rows.
+    /// Leaves the file at the start for the second pass.
     pub fn fetch_disputed_ids(&self) -> Result<HashSet<TxId>, ReadError> {
         let mut disputed_ids = HashSet::new();
-        for parsed_row in CsvTransactions::new(&self.transactions_file)? {
+        for parsed_row in CsvTransactions::new(&self.transactions_file) {
             match parsed_row {
                 Ok(Transaction::Dispute { tx, .. }) => {
                     disputed_ids.insert(tx);
@@ -39,15 +40,13 @@ impl FileOptimizedCsvReader {
                 Err(io_error @ ReadError::Io(_)) => return Err(io_error),
             }
         }
+        (&self.transactions_file).rewind()?;
         Ok(disputed_ids)
     }
 }
 
 impl TransactionReader for FileOptimizedCsvReader {
-    fn transactions(
-        mut self,
-    ) -> Result<impl Iterator<Item = Result<Transaction, ReadError>>, ReadError> {
-        self.transactions_file.rewind()?;
+    fn transactions(self) -> impl Iterator<Item = Result<Transaction, ReadError>> {
         CsvTransactions::new(self.transactions_file)
     }
 }

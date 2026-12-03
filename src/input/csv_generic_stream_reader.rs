@@ -17,9 +17,7 @@ impl<R: Read> GenericCsvStreamReader<R> {
 }
 
 impl<R: Read> TransactionReader for GenericCsvStreamReader<R> {
-    fn transactions(
-        self,
-    ) -> Result<impl Iterator<Item = Result<Transaction, ReadError>>, ReadError> {
+    fn transactions(self) -> impl Iterator<Item = Result<Transaction, ReadError>> {
         CsvTransactions::new(self.source)
     }
 }
@@ -32,7 +30,6 @@ mod tests {
     fn read_transactions(csv_text: &str) -> Vec<Result<Transaction, ReadError>> {
         GenericCsvStreamReader::new(csv_text.as_bytes())
             .transactions()
-            .unwrap()
             .collect()
     }
 

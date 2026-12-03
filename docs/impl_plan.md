@@ -41,7 +41,7 @@ hello-world `main.rs`). Toolchain: rustc 1.97.1.
 | 4    | `PaymentsEngine`                           | `domain/engine.rs`                              |
 | 5    | `CsvRow` → `Transaction`, `RowError`       | `input/csv_row.rs`, `input/errors.rs`           |
 | 6    | Ports: reader/writer traits and their errors | `pipeline.rs` (traits only), `errors.rs`      |
-| 7    | CSV readers                                | `input/csv_parse.rs`, `csv_stream_reader.rs`, `csv_file_reader.rs` |
+| 7    | CSV readers                                | `input/csv_parse.rs`, `csv_generic_stream_reader.rs`, `csv_file_optimized_reader.rs` |
 | 8    | CSV writer                                 | `output/csv_writer.rs`                          |
 | 9    | `PaymentProcessingPipeline`                | `pipeline.rs`                                   |
 | 10   | CLI                                        | `main.rs`                                       |
@@ -86,7 +86,7 @@ src/
   pipeline.rs        // PaymentProcessingPipeline + TransactionReader / AccountsWriter traits
   errors.rs          // ReadError, WriteError, PipelineError
   domain/{mod.rs, types.rs, transaction.rs, account.rs, engine.rs, tx_store.rs, error.rs}
-  input/{mod.rs, csv_row.rs, errors.rs, csv_parse.rs, csv_stream_reader.rs, csv_file_reader.rs}
+  input/{mod.rs, csv_row.rs, errors.rs, csv_parse.rs, csv_generic_stream_reader.rs, csv_file_optimized_reader.rs}
   output/{mod.rs, csv_writer.rs}
   storage/{mod.rs, memory_store.rs}
 ```
@@ -473,7 +473,7 @@ Defining the traits before their implementations keeps steps 7 and 8 independent
 
 ```rust
 pub trait TransactionReader {
-    fn transactions(self) -> Result<impl Iterator<Item = Result<Transaction, ReadError>>, ReadError>;
+    fn transactions(self) -> impl Iterator<Item = Result<Transaction, ReadError>>;
 }
 
 pub trait AccountsWriter {
@@ -523,16 +523,20 @@ Commit point: none, this step is small. Fold it into step 7.
 ### input/csv_parse.rs (shared)
 
 One iterator struct, `CsvTransactions<R>`, is used by both readers. `CsvTransactions::new(source)`
-builds the `csv` reader the same way for both (`flexible(true)`), reads the header row and trims
-it once. The iterator yields `Result<Transaction, ReadError>` items:
+builds the `csv` reader the same way for both (`flexible(true)`, `trim(Trim::Headers)`) and
+reads nothing. The `csv` reader reads the header row itself on the first `read_record` and
+caches it. The header is not validated: a wrong header name, or a header that isn't valid
+UTF-8, makes every row a `BadRow`. An I/O error while reading the header comes out of
+`read_record` as `ReadError::Io`. The iterator yields `Result<Transaction, ReadError>` items:
 
 - It reads into one reused `StringRecord` with `read_record`, so no allocation happens per row.
-  The reader has no `Trim` setting: in `csv` 1.4, `Trim::All` rebuilds the record for every
-  row. The fields are trimmed as borrowed slices during conversion instead (step 5).
+  `Trim::Headers` trims only the header row: in `csv` 1.4, `Trim::All` rebuilds the record for
+  every row. The fields are trimmed as borrowed slices during conversion instead (step 5).
 - It rejects a record with more fields than the header as `RowError::ExtraFields`. Without
   this check, deserialization stops at the last header, so `deposit,1,7,10,25` would credit
   10. A record with fewer fields is still allowed, so the amount can be left out.
-- It deserializes with `record.deserialize::<CsvRow>(Some(&headers))`, then converts with
+- It gets the header from `csv_reader.headers()`, which returns the cached row without I/O,
+  deserializes with `record.deserialize::<CsvRow>(Some(headers))`, then converts with
   `Transaction::try_from`.
 - It gets the line number from `record.position()`, for the `BadRow` log line.
 - It maps errors like this:
@@ -545,7 +549,7 @@ it once. The iterator yields `Result<Transaction, ReadError>` items:
 
 `csv::Reader` buffers internally, so the source doesn't need a `BufReader`.
 
-### input/csv_stream_reader.rs
+### input/csv_generic_stream_reader.rs
 
 ```rust
 pub struct GenericCsvStreamReader<R: Read> { source: R }
@@ -554,7 +558,7 @@ pub struct GenericCsvStreamReader<R: Read> { source: R }
 Its `transactions` returns `CsvTransactions::new(self.source)`. It reads once and
 never seeks.
 
-### input/csv_file_reader.rs
+### input/csv_file_optimized_reader.rs
 
 ```rust
 pub struct FileOptimizedCsvReader { transactions_file: File }
@@ -570,11 +574,12 @@ impl FileOptimizedCsvReader {
   read twice. Opening the path twice would also break `/dev/stdin` redirected from a file,
   since both opens share one file offset on macOS.
 - `fetch_disputed_ids` reads the file, runs the same parser, and collects the `tx` of every
-  `Dispute`. It skips bad rows silently (BR §6) but returns `Io` errors.
+  `Dispute`. It skips bad rows silently (BR §6) but returns `Io` errors. At the end it rewinds
+  the file to the start for the second pass.
 - Resolves and chargebacks don't need collecting. They only act on a deposit that was
   disputed first, and that deposit's ID is already in the set.
-- `transactions` rewinds the file to the start and behaves like the stream reader. This second pass is
-  the one whose bad rows get logged.
+- `transactions` returns `CsvTransactions::new(self.transactions_file)`, like the stream
+  reader. This second pass is the one whose bad rows get logged.
 
 ### Tests
 
