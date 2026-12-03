@@ -2,7 +2,7 @@ mod common;
 
 use std::fs::{self, File};
 use std::path::{Path, PathBuf};
-use std::process::Command;
+use std::process::{Command, Output};
 
 use assert_cmd::cargo::cargo_bin_cmd;
 
@@ -12,6 +12,13 @@ fn create_data_path(file_name: &str) -> PathBuf {
     Path::new(env!("CARGO_MANIFEST_DIR"))
         .join("tests/data")
         .join(file_name)
+}
+
+fn assert_spec_example_output(output: Output) {
+    assert!(output.status.success());
+    let expected_csv = fs::read_to_string(create_data_path("spec_example.expected.csv")).unwrap();
+    let accounts = parse_accounts_csv(&String::from_utf8(output.stdout).unwrap());
+    assert_eq!(accounts, parse_accounts_csv(&expected_csv));
 }
 
 #[test]
@@ -54,10 +61,7 @@ fn default_mode_runs_without_the_mode_flag() {
         .output()
         .unwrap();
 
-    assert!(output.status.success());
-    let expected_csv = fs::read_to_string(create_data_path("spec_example.expected.csv")).unwrap();
-    let accounts = parse_accounts_csv(&String::from_utf8(output.stdout).unwrap());
-    assert_eq!(accounts, parse_accounts_csv(&expected_csv));
+    assert_spec_example_output(output);
 }
 
 #[test]
@@ -122,10 +126,7 @@ fn two_pass_mode_reads_stdin_redirected_from_a_file() {
         .output()
         .unwrap();
 
-    assert!(output.status.success());
-    let expected_csv = fs::read_to_string(create_data_path("spec_example.expected.csv")).unwrap();
-    let accounts = parse_accounts_csv(&String::from_utf8(output.stdout).unwrap());
-    assert_eq!(accounts, parse_accounts_csv(&expected_csv));
+    assert_spec_example_output(output);
 }
 
 #[test]

@@ -71,128 +71,70 @@ impl<R: TransactionReader, W: AccountsWriter, S: TxStore> PaymentProcessingPipel
 
 #[cfg(test)]
 mod tests {
-    use std::io;
+    use std::io::{self, Read};
 
     use super::*;
-    use crate::domain::types::TxId;
+    use crate::input::csv_generic_stream_reader::GenericCsvStreamReader;
+    use crate::output::csv_writer::CsvAccountsWriter;
     use crate::storage::memory_store::MemoryStore;
 
-    /// Reader that yields a fixed list of parsed rows.
-    struct ParsedRowsReader {
-        parsed_rows: Vec<Result<Transaction, ReadError>>,
-    }
+    /// Byte source that always fails to read.
+    struct BrokenSource;
 
-    impl TransactionReader for ParsedRowsReader {
-        fn transactions(self) -> impl Iterator<Item = Result<Transaction, ReadError>> {
-            self.parsed_rows.into_iter()
+    impl Read for BrokenSource {
+        fn read(&mut self, _: &mut [u8]) -> io::Result<usize> {
+            Err(io::Error::other("connection reset"))
         }
     }
 
-    type WrittenAccounts = Vec<(ClientId, Account)>;
-
-    /// Writer that records the accounts it receives; `None` until `write` is called.
-    struct RecordingWriter<'a> {
-        written_accounts: &'a mut Option<WrittenAccounts>,
-    }
-
-    impl AccountsWriter for RecordingWriter<'_> {
-        fn write<'a>(
-            &mut self,
-            accounts: impl Iterator<Item = (&'a ClientId, &'a Account)>,
-        ) -> Result<(), WriteError> {
-            let accounts = accounts
-                .map(|(client, account)| (*client, account.clone()))
-                .collect();
-
-            *self.written_accounts = Some(accounts);
-            Ok(())
-        }
-    }
-
-    fn create_deposit(tx: u32, amount_text: &str) -> Result<Transaction, ReadError> {
-        Ok(Transaction::Deposit {
-            client: ClientId(1),
-            tx: TxId(tx),
-            amount: amount_text.parse().unwrap(),
-        })
-    }
-
-    fn create_withdrawal(tx: u32, amount_text: &str) -> Result<Transaction, ReadError> {
-        Ok(Transaction::Withdrawal {
-            client: ClientId(1),
-            tx: TxId(tx),
-            amount: amount_text.parse().unwrap(),
-        })
-    }
-
-    fn create_bad_row() -> Result<Transaction, ReadError> {
-        Err(ReadError::BadRow {
-            line: 3,
-            reason: "unknown type".to_string(),
-        })
-    }
-
-    /// Runs a pipeline over `parsed_rows` and returns its result and the written accounts.
-    fn run_pipeline(
-        parsed_rows: Vec<Result<Transaction, ReadError>>,
-    ) -> (Result<(), PipelineError>, Option<WrittenAccounts>) {
-        let mut written_accounts = None;
-        let reader = ParsedRowsReader { parsed_rows };
-
-        let writer = RecordingWriter {
-            written_accounts: &mut written_accounts,
-        };
-
+    /// Runs a pipeline over CSV bytes and returns its result and the CSV it wrote.
+    fn run_pipeline(source: impl Read) -> (Result<(), PipelineError>, String) {
+        let mut csv_output = Vec::new();
+        let reader = GenericCsvStreamReader::new(source);
+        let writer = CsvAccountsWriter::new(&mut csv_output);
         let engine = PaymentsEngine::new(MemoryStore::default());
         let run_result = PaymentProcessingPipeline::new(reader, writer, engine).run();
-        (run_result, written_accounts)
-    }
-
-    fn format_available(written_accounts: &WrittenAccounts) -> Vec<(u16, String)> {
-        written_accounts
-            .iter()
-            .map(|(client, account)| (client.0, account.available().to_string()))
-            .collect()
+        (run_result, String::from_utf8(csv_output).unwrap())
     }
 
     #[test]
     fn bad_row_is_skipped_and_later_rows_are_applied() {
-        let (run_result, written_accounts) = run_pipeline(vec![
-            create_deposit(1, "10"),
-            create_bad_row(),
-            create_deposit(2, "5"),
-        ]);
+        let csv_text = "type,client,tx,amount\ndeposit,1,1,10\nrefund,1,2,10\ndeposit,1,3,5\n";
+
+        let (run_result, csv_output) = run_pipeline(csv_text.as_bytes());
 
         assert!(run_result.is_ok());
-        let written_accounts = written_accounts.expect("accounts written");
-        assert_eq!(format_available(&written_accounts), [(1, "15".to_string())]);
+        assert_eq!(
+            csv_output,
+            "client,available,held,total,locked\n1,15,0,15,false\n"
+        );
     }
 
     #[test]
     fn io_error_stops_the_run_before_writing() {
-        let (run_result, written_accounts) = run_pipeline(vec![
-            create_deposit(1, "10"),
-            Err(ReadError::Io(io::Error::other("connection reset"))),
-            create_deposit(2, "5"),
-        ]);
+        let source = "type,client,tx,amount\ndeposit,1,1,10\n"
+            .as_bytes()
+            .chain(BrokenSource);
+
+        let (run_result, csv_output) = run_pipeline(source);
 
         assert!(matches!(
             run_result,
             Err(PipelineError::Read(ReadError::Io(_)))
         ));
-        assert!(written_accounts.is_none());
+        assert!(csv_output.is_empty());
     }
 
     #[test]
     fn rejected_transaction_does_not_stop_the_run() {
-        let (run_result, written_accounts) = run_pipeline(vec![
-            create_deposit(1, "10"),
-            create_withdrawal(2, "50"),
-            create_deposit(3, "5"),
-        ]);
+        let csv_text = "type,client,tx,amount\ndeposit,1,1,10\nwithdrawal,1,2,50\ndeposit,1,3,5\n";
+
+        let (run_result, csv_output) = run_pipeline(csv_text.as_bytes());
 
         assert!(run_result.is_ok());
-        let written_accounts = written_accounts.expect("accounts written");
-        assert_eq!(format_available(&written_accounts), [(1, "15".to_string())]);
+        assert_eq!(
+            csv_output,
+            "client,available,held,total,locked\n1,15,0,15,false\n"
+        );
     }
 }

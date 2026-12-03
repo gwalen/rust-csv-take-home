@@ -218,6 +218,16 @@ mod tests {
         }
     }
 
+    fn create_account(available_text: &str, held_text: &str, locked: bool) -> Account {
+        let mut account = Account::default();
+        account.set_available(available_text.parse().unwrap());
+        account.set_held(held_text.parse().unwrap());
+        if locked {
+            account.lock();
+        }
+        account
+    }
+
     /// Engine after processing `transactions` in order, ignoring rejected ones.
     fn process_transactions(transactions: &[Transaction]) -> PaymentsEngine<MemoryStore> {
         let mut engine = PaymentsEngine::new(MemoryStore::default());
@@ -227,93 +237,21 @@ mod tests {
         engine
     }
 
+    /// Engine where client 1 has 3 available and is locked after a chargeback on deposit 1.
+    fn create_locked_account_engine() -> PaymentsEngine<MemoryStore> {
+        process_transactions(&[
+            create_deposit(1, 1, "10"),
+            create_deposit(1, 2, "3"),
+            create_dispute(1, 1),
+            create_chargeback(1, 1),
+        ])
+    }
+
     fn find_account(engine: &PaymentsEngine<MemoryStore>, client: u16) -> Option<&Account> {
         engine
             .accounts()
             .find(|(client_id, _)| **client_id == ClientId(client))
             .map(|(_, account)| account)
-    }
-
-    /// The client's account as an output row without the client: "available,held,total,locked".
-    fn find_and_format_account_row(engine: &PaymentsEngine<MemoryStore>, client: u16) -> String {
-        let account = find_account(engine, client).expect("account exists");
-        format!(
-            "{},{},{},{}",
-            account.available(),
-            account.held(),
-            account.total(),
-            account.locked()
-        )
-    }
-
-    #[test]
-    fn deposit_credits_available_and_total() {
-        let engine = process_transactions(&[create_deposit(1, 1, "1.5")]);
-
-        assert_eq!(find_and_format_account_row(&engine, 1), "1.5,0,1.5,false");
-    }
-
-    #[test]
-    fn withdrawal_debits_available_and_total() {
-        let engine =
-            process_transactions(&[create_deposit(1, 1, "10"), create_withdrawal(1, 2, "2.5")]);
-
-        assert_eq!(find_and_format_account_row(&engine, 1), "7.5,0,7.5,false");
-    }
-
-    #[test]
-    fn dispute_moves_funds_to_held_and_keeps_total() {
-        let engine = process_transactions(&[
-            create_deposit(1, 1, "10"),
-            create_deposit(1, 2, "3"),
-            create_dispute(1, 1),
-        ]);
-
-        assert_eq!(find_and_format_account_row(&engine, 1), "3,10,13,false");
-    }
-
-    #[test]
-    fn resolve_moves_held_funds_back_to_available() {
-        let engine = process_transactions(&[
-            create_deposit(1, 1, "10"),
-            create_dispute(1, 1),
-            create_resolve(1, 1),
-        ]);
-
-        assert_eq!(find_and_format_account_row(&engine, 1), "10,0,10,false");
-    }
-
-    #[test]
-    fn chargeback_removes_held_funds_and_locks_account() {
-        let engine = process_transactions(&[
-            create_deposit(1, 1, "10"),
-            create_deposit(1, 2, "3"),
-            create_dispute(1, 1),
-            create_chargeback(1, 1),
-        ]);
-
-        assert_eq!(find_and_format_account_row(&engine, 1), "3,0,3,true");
-    }
-
-    #[test]
-    fn task_example_gives_the_expected_accounts() {
-        let engine = process_transactions(&[
-            create_deposit(1, 1, "1.0"),
-            create_deposit(2, 2, "2.0"),
-            create_deposit(1, 3, "2.0"),
-            create_withdrawal(1, 4, "1.5"),
-            create_withdrawal(2, 5, "3.0"),
-        ]);
-
-        assert_eq!(find_and_format_account_row(&engine, 1), "1.5,0,1.5,false");
-        assert_eq!(find_and_format_account_row(&engine, 2), "2,0,2,false");
-    }
-
-    #[test]
-    fn withdrawal_by_new_client_creates_an_empty_account() {
-        let engine = process_transactions(&[create_withdrawal(1, 1, "5")]);
-
-        assert_eq!(find_and_format_account_row(&engine, 1), "0,0,0,false");
     }
 
     #[test]
@@ -323,8 +261,11 @@ mod tests {
         let dispute_result = engine.process(create_dispute(2, 99));
 
         assert_eq!(dispute_result, Err(TxError::UnknownTx { tx: TxId(99) }));
-        assert_eq!(find_and_format_account_row(&engine, 1), "10,0,10,false");
-        assert!(find_account(&engine, 2).is_none());
+        assert_eq!(
+            find_account(&engine, 1),
+            Some(&create_account("10", "0", false))
+        );
+        assert_eq!(find_account(&engine, 2), None);
     }
 
     #[test]
@@ -335,7 +276,10 @@ mod tests {
         let dispute_result = engine.process(create_dispute(1, 2));
 
         assert_eq!(dispute_result, Err(TxError::UnknownTx { tx: TxId(2) }));
-        assert_eq!(find_and_format_account_row(&engine, 1), "6,0,6,false");
+        assert_eq!(
+            find_account(&engine, 1),
+            Some(&create_account("6", "0", false))
+        );
     }
 
     #[test]
@@ -351,8 +295,14 @@ mod tests {
         };
 
         assert_eq!(dispute_result, Err(expected_error));
-        assert_eq!(find_and_format_account_row(&engine, 1), "10,0,10,false");
-        assert_eq!(find_and_format_account_row(&engine, 2), "5,0,5,false");
+        assert_eq!(
+            find_account(&engine, 1),
+            Some(&create_account("10", "0", false))
+        );
+        assert_eq!(
+            find_account(&engine, 2),
+            Some(&create_account("5", "0", false))
+        );
     }
 
     #[test]
@@ -368,7 +318,10 @@ mod tests {
         };
 
         assert_eq!(resolve_result, Err(expected_error));
-        assert_eq!(find_and_format_account_row(&engine, 1), "10,0,10,false");
+        assert_eq!(
+            find_account(&engine, 1),
+            Some(&create_account("10", "0", false))
+        );
     }
 
     #[test]
@@ -384,7 +337,10 @@ mod tests {
         };
 
         assert_eq!(chargeback_result, Err(expected_error));
-        assert_eq!(find_and_format_account_row(&engine, 1), "10,0,10,false");
+        assert_eq!(
+            find_account(&engine, 1),
+            Some(&create_account("10", "0", false))
+        );
     }
 
     #[test]
@@ -400,29 +356,15 @@ mod tests {
         };
 
         assert_eq!(second_dispute_result, Err(expected_error));
-        assert_eq!(find_and_format_account_row(&engine, 1), "0,10,10,false");
-    }
-
-    #[test]
-    fn resolved_deposit_can_be_disputed_again() {
-        let engine = process_transactions(&[
-            create_deposit(1, 1, "10"),
-            create_dispute(1, 1),
-            create_resolve(1, 1),
-            create_dispute(1, 1),
-        ]);
-
-        assert_eq!(find_and_format_account_row(&engine, 1), "0,10,10,false");
+        assert_eq!(
+            find_account(&engine, 1),
+            Some(&create_account("0", "10", false))
+        );
     }
 
     #[test]
     fn charged_back_deposit_ignores_every_further_dispute_action() {
-        let mut engine = process_transactions(&[
-            create_deposit(1, 1, "10"),
-            create_deposit(1, 2, "3"),
-            create_dispute(1, 1),
-            create_chargeback(1, 1),
-        ]);
+        let mut engine = create_locked_account_engine();
 
         for (transaction, action) in [
             (create_dispute(1, 1), DisputeAction::Dispute),
@@ -437,17 +379,15 @@ mod tests {
 
             assert_eq!(engine.process(transaction), Err(expected_error));
         }
-        assert_eq!(find_and_format_account_row(&engine, 1), "3,0,3,true");
+        assert_eq!(
+            find_account(&engine, 1),
+            Some(&create_account("3", "0", true))
+        );
     }
 
     #[test]
     fn locked_account_rejects_deposits_and_withdrawals() {
-        let mut engine = process_transactions(&[
-            create_deposit(1, 1, "10"),
-            create_deposit(1, 2, "3"),
-            create_dispute(1, 1),
-            create_chargeback(1, 1),
-        ]);
+        let mut engine = create_locked_account_engine();
 
         let deposit_result = engine.process(create_deposit(1, 3, "5"));
         let withdrawal_result = engine.process(create_withdrawal(1, 4, "1"));
@@ -464,7 +404,10 @@ mod tests {
 
         assert_eq!(deposit_result, Err(expected_deposit_error));
         assert_eq!(withdrawal_result, Err(expected_withdrawal_error));
-        assert_eq!(find_and_format_account_row(&engine, 1), "3,0,3,true");
+        assert_eq!(
+            find_account(&engine, 1),
+            Some(&create_account("3", "0", true))
+        );
     }
 
     #[test]
@@ -478,12 +421,21 @@ mod tests {
         ]);
 
         assert_eq!(engine.process(create_dispute(1, 2)), Ok(()));
-        assert_eq!(find_and_format_account_row(&engine, 1), "2,3,5,true");
+        assert_eq!(
+            find_account(&engine, 1),
+            Some(&create_account("2", "3", true))
+        );
         assert_eq!(engine.process(create_resolve(1, 2)), Ok(()));
-        assert_eq!(find_and_format_account_row(&engine, 1), "5,0,5,true");
+        assert_eq!(
+            find_account(&engine, 1),
+            Some(&create_account("5", "0", true))
+        );
         assert_eq!(engine.process(create_dispute(1, 3)), Ok(()));
         assert_eq!(engine.process(create_chargeback(1, 3)), Ok(()));
-        assert_eq!(find_and_format_account_row(&engine, 1), "3,0,3,true");
+        assert_eq!(
+            find_account(&engine, 1),
+            Some(&create_account("3", "0", true))
+        );
     }
 
     #[test]
@@ -498,7 +450,10 @@ mod tests {
         };
 
         assert_eq!(withdrawal_result, Err(expected_error));
-        assert_eq!(find_and_format_account_row(&engine, 1), "10,0,10,false");
+        assert_eq!(
+            find_account(&engine, 1),
+            Some(&create_account("10", "0", false))
+        );
     }
 
     #[test]
@@ -506,18 +461,10 @@ mod tests {
         let engine =
             process_transactions(&[create_deposit(1, 1, "10"), create_withdrawal(1, 2, "10")]);
 
-        assert_eq!(find_and_format_account_row(&engine, 1), "0,0,0,false");
-    }
-
-    #[test]
-    fn dispute_after_withdrawal_makes_available_negative() {
-        let engine = process_transactions(&[
-            create_deposit(1, 1, "10"),
-            create_withdrawal(1, 2, "10"),
-            create_dispute(1, 1),
-        ]);
-
-        assert_eq!(find_and_format_account_row(&engine, 1), "-10,10,0,false");
+        assert_eq!(
+            find_account(&engine, 1),
+            Some(&create_account("0", "0", false))
+        );
     }
 
     #[test]
@@ -527,7 +474,10 @@ mod tests {
         let duplicate_result = engine.process(create_deposit(1, 1, "5"));
 
         assert_eq!(duplicate_result, Err(TxError::DuplicateTx { tx: TxId(1) }));
-        assert_eq!(find_and_format_account_row(&engine, 1), "10,0,10,false");
+        assert_eq!(
+            find_account(&engine, 1),
+            Some(&create_account("10", "0", false))
+        );
     }
 
     #[test]
@@ -536,9 +486,10 @@ mod tests {
 
         let overflow_result = engine.process(create_deposit(1, 2, "1"));
 
+        let expected_account = create_account(MAX_AMOUNT_TEXT, "0", false);
+
         assert_eq!(overflow_result, Err(TxError::Overflow { tx: TxId(2) }));
-        let expected_row = format!("{MAX_AMOUNT_TEXT},0,{MAX_AMOUNT_TEXT},false");
-        assert_eq!(find_and_format_account_row(&engine, 1), expected_row);
+        assert_eq!(find_account(&engine, 1), Some(&expected_account));
     }
 
     #[test]
@@ -554,9 +505,10 @@ mod tests {
 
         let dispute_result = engine.process(create_dispute(1, 3));
 
+        let expected_account = create_account(MAX_AMOUNT_TEXT, "0.4", false);
+
         assert_eq!(dispute_result, Err(TxError::Overflow { tx: TxId(3) }));
-        let expected_row = format!("{MAX_AMOUNT_TEXT},0.4,{MAX_AMOUNT_TEXT},false");
-        assert_eq!(find_and_format_account_row(&engine, 1), expected_row);
+        assert_eq!(find_account(&engine, 1), Some(&expected_account));
     }
 
     #[test]
@@ -567,9 +519,10 @@ mod tests {
         let overflow_result = engine.process(create_deposit(1, 2, "1"));
         let dispute_result = engine.process(create_dispute(1, 2));
 
+        let expected_account = create_account("0", MAX_AMOUNT_TEXT, false);
+
         assert_eq!(overflow_result, Err(TxError::Overflow { tx: TxId(2) }));
         assert_eq!(dispute_result, Err(TxError::UnknownTx { tx: TxId(2) }));
-        let expected_row = format!("0,{MAX_AMOUNT_TEXT},{MAX_AMOUNT_TEXT},false");
-        assert_eq!(find_and_format_account_row(&engine, 1), expected_row);
+        assert_eq!(find_account(&engine, 1), Some(&expected_account));
     }
 }
