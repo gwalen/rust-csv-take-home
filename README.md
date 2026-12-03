@@ -17,7 +17,7 @@ The engine knows nothing about CSV, files or sockets. It takes one transaction a
 pub fn process(&mut self, transaction: Transaction) -> Result<(), TxError>
 ```
 
-Everything around it can be swapped:
+Everything around it can be swapped. The design is based on simplified hexagonal architecture:
 
 ```text
 TransactionReader ──▶ PaymentProcessingPipeline ──▶   AccountsWriter
@@ -27,7 +27,7 @@ TransactionReader ──▶ PaymentProcessingPipeline ──▶   AccountsWriter
                           (TxStore inside)
 ```
 
-- **Readers** turn input into `Transaction`s:
+- **Readers** turn input into `Transactions`:
   - `GenericCsvStreamReader` takes any `Read`, such as a file, stdin or a TCP stream. The CLI
     uses it to read the input file.
 - **`PaymentProcessingPipeline`** connects a reader, the engine and a writer. It decides
@@ -91,7 +91,7 @@ Any dispute, resolve or chargeback that doesn't fit the current state is ignored
   all accepted. Any other word is a bad row and is logged.
 - **An amount on a dispute, resolve or chargeback row is ignored.** The row is processed
   normally, as if the amount column were empty, even when the amount isn't a number.
-- **Transaction IDs are unique**, as the spec promises
+- **Transaction IDs are unique**, as the spec promises.
 
 ## Why disputes on withdrawals are ignored
 
@@ -117,7 +117,7 @@ there are two possible endings.
 A correct reversal of the withdrawal would leave a total of 100. Supporting it would need a
 second set of rules that the spec doesn't describe, so withdrawal disputes are ignored.
 
-## Efficiency
+## Memory usage
 
 The input is read row by row, so it is never loaded into memory whole. Two things stay in
 memory:
@@ -129,15 +129,6 @@ memory:
 
 The deposit store is the part that can grow large. In the worst case all ~4.3 billion
 possible tx IDs are deposits, which is about 103 GB of raw data.
-
-### Concurrent streams
-
-If the code ran in a server handling thousands of concurrent TCP streams, each stream would
-get its own pipeline, engine and store. Streams are assumed independent, so nothing is shared
-and nothing needs a lock.
-
-The memory figures above are per connection. Accounts top out around 5 MB, so the deposit
-store is what limits how many streams fit at once.
 
 ### Possible optimizations
 
@@ -152,14 +143,7 @@ store is what limits how many streams fit at once.
 ## Using it as a library
 
 The CLI is a thin wrapper around the library. Another program can run the same pipeline
-with any input that implements `Read`, for example CSV received over a socket:
-
-```rust
-let reader = GenericCsvStreamReader::new(input);            // any Read
-let writer = CsvAccountsWriter::new(File::create(path)?);   // any Write
-let engine = PaymentsEngine::new(MemoryStore::default());
-PaymentProcessingPipeline::new(reader, writer, engine).run()?;
-```
+with any input that implements `Read`, for example CSV received over a socket.
 
 `tests/embedding.rs` runs exactly this, with the input held in memory and the output written
 to a temp file.
@@ -182,3 +166,71 @@ Run everything with:
 cargo test
 ```
 
+## AI workflow
+
+### How the work flowed
+
+1. A brainstorming session. Its result is `docs/brainstorm_result.md`.
+2. A session that wrote the implementation plan, `docs/impl_plan.md`.
+3. An implementation session that ran
+   `/gw-task-manager Implement the plan in @docs/impl_plan.md`.
+
+### Skills and agents
+
+gw-task-manager and the skills and agents it uses were created by me. 
+
+They run on herdr, a terminal multiplexer and agent manager that runs each agent in its own
+tab. The skills use it to send a prompt to an agent in another tab and read its output back.
+This is how Claude, Codex and Cursor agents work together.
+
+- **gw-task-manager** is a skill that runs in the main Claude session and orchestrates
+  everything.
+- **gw-tech-lead** is a subagent, a hands-on tech lead and senior dev. It implements the
+  task and later fixes review findings. It runs in one of two ways:
+  - as a Claude subagent of the main session;
+  - through the **gw-herdr-tech-lead** skill, which opens a herdr tab with a Claude, Codex or
+    Cursor session that runs gw-tech-lead and sends its report back.
+- **gw-herdr-reviewer** is a skill that opens a new herdr tab, starts a Claude, Codex or
+  Cursor agent there, and gives it a code-review prompt on the diff. The reviewer doesn't
+  change files.
+
+```text
+          gw-task-manager (skill, main Claude session)
+             │                               │
+       implement, fix                      review
+             │                               │
+ gw-tech-lead or gw-herdr-tech-lead    gw-herdr-reviewer
+                                       (new herdr tab per review)
+```
+
+Models used:
+
+- **Claude Code with Claude Opus 5.5** ran the main sessions, the gw-tech-lead subagent and
+  the Claude reviewer.
+- **Codex CLI with GPT-6.2-sol** (reasoning effort high) was a reviewer.
+- **Cursor CLI with Grok 4.7** (256K, high reasoning effort, fast) was a reviewer.
+
+### Review rounds
+
+gw-tech-lead implements the plan. Then three review rounds follow, each by a different AI,
+so each round catches different things.
+
+Codex, then Cursor, then Claude review the diff. After each review the findings go back to
+gw-tech-lead, which fixes them.
+
+After each round of fixes, gw-tech-lead runs the unit and integration tests.
+
+All reviewers label findings on the same scale: Critical, High, Major, Minor. Only Critical,
+High and Major findings are fixed. Minor ones are listed in the summary.
+
+### Session transcripts
+
+`docs/ai-session-transcripts/` holds the transcripts of the three main sessions:
+
+- `brainstorming-session.txt`, whose output is `docs/brainstorm_result.md`;
+- `create-impl-plan-session.txt`, whose output is `docs/impl_plan.md`;
+- `implementation-session.txt`.
+
+These are the main sessions only. The sessions of the gw-tech-lead subagent and of the
+reviewer tabs are not included, because they are harder to export. Claude Code's export
+covers only the main session; a subagent's work is kept in a separate raw log.
