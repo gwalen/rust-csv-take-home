@@ -1,0 +1,17 @@
+.DS_Store
+
+.vscode
+
+/target
+
+docs-prv/
+
+.claude/
+.codex/
+.cursor/
+.agents/
+
+skills-lock.json
+
+docs-prv/
+ 
