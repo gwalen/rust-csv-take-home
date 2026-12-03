@@ -44,3 +44,10 @@ pub enum TxAmountError {
     #[error("amount has more than {} decimal places", Amount::MAX_DECIMAL_PLACES)]
     TooPrecise,
 }
+
+/// Reason a `TxStore` operation failed.
+#[derive(Debug, Clone, PartialEq, Eq, Error)]
+pub enum TxStoreError {
+    #[error("a deposit with this ID is already stored")]
+    AlreadyStored,
+}

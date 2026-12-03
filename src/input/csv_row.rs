@@ -61,7 +61,7 @@ fn parse_tx_amount(amount_text: Option<&str>) -> Result<TxAmount, RowError> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::domain::error::TxAmountError;
+    use crate::domain::errors::TxAmountError;
 
     fn create_row<'a>(tx_type: &'a str, amount_text: Option<&'a str>) -> CsvRow<'a> {
         CsvRow {

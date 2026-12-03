@@ -2,7 +2,7 @@ use std::num::ParseIntError;
 
 use thiserror::Error;
 
-use crate::domain::error::TxAmountError;
+use crate::domain::errors::TxAmountError;
 
 #[derive(Debug, Clone, PartialEq, Error)]
 pub enum RowError {

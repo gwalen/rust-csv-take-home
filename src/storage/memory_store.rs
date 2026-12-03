@@ -1,8 +1,9 @@
 use std::collections::HashMap;
 use std::collections::hash_map::Entry;
 
+use crate::domain::errors::TxStoreError;
 use crate::domain::transaction::StoredDeposit;
-use crate::domain::tx_store::{DuplicateTx, TxStore};
+use crate::domain::tx_store::TxStore;
 use crate::domain::types::TxId;
 
 /// In-memory `TxStore` that keeps every deposit.
@@ -12,9 +13,9 @@ pub struct MemoryStore {
 }
 
 impl TxStore for MemoryStore {
-    fn insert(&mut self, tx: TxId, deposit: StoredDeposit) -> Result<(), DuplicateTx> {
+    fn insert(&mut self, tx: TxId, deposit: StoredDeposit) -> Result<(), TxStoreError> {
         let Entry::Vacant(vacant_entry) = self.deposits.entry(tx) else {
-            return Err(DuplicateTx);
+            return Err(TxStoreError::AlreadyStored);
         };
 
         vacant_entry.insert(deposit);
@@ -55,7 +56,7 @@ mod tests {
 
         let duplicate_insert_result = memory_store.insert(TxId(1), create_settled_deposit("5"));
 
-        assert_eq!(duplicate_insert_result, Err(DuplicateTx));
+        assert_eq!(duplicate_insert_result, Err(TxStoreError::AlreadyStored));
         assert_eq!(
             memory_store.get_mut(TxId(1)),
             Some(&mut disputed_deposit.clone())

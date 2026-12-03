@@ -1,7 +1,7 @@
 use std::collections::HashMap;
 
 use crate::domain::account::Account;
-use crate::domain::error::TxError;
+use crate::domain::errors::{TxError, TxStoreError};
 use crate::domain::transaction::{DepositState, DisputeAction, StoredDeposit, Transaction};
 use crate::domain::tx_store::TxStore;
 use crate::domain::types::{Amount, ClientId, TxId};
@@ -59,7 +59,7 @@ impl<S: TxStore> PaymentsEngine<S> {
 
         self.store
             .insert(tx, settled_deposit)
-            .map_err(|_| TxError::DuplicateTx { tx })?;
+            .map_err(|TxStoreError::AlreadyStored| TxError::DuplicateTx { tx })?;
         account.set_available(new_available);
         Ok(())
     }
