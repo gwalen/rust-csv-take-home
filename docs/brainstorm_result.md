@@ -12,7 +12,7 @@ Decisions from the design brainstorm for the toy payments engine
 - The engine does not know where transactions come from. Its only entry point is:
 
   ```rust
-  pub fn process(&mut self, tx: Transaction) -> Result<(), TxError>
+  pub fn process(&mut self, transaction: Transaction) -> Result<(), TxError>
   ```
 
 ## 2. Amounts
@@ -115,7 +115,7 @@ Decisions from the design brainstorm for the toy payments engine
 
   ```rust
   pub struct MemoryStore {
-      keep: Option<HashSet<TxId>>,             // None: keep every deposit
+      kept_tx_ids: Option<HashSet<TxId>>,      // None: keep every deposit
       deposits: HashMap<TxId, StoredDeposit>,  // Some(ids): keep only these
   }
   ```
@@ -148,10 +148,10 @@ Decisions from the design brainstorm for the toy payments engine
   pub struct FileOptimizedCsvReader { path: PathBuf }        // files only, two-pass
   ```
 
-  - `disputed_ids()` is a method on `FileOptimizedCsvReader` only, not on the trait, because
+  - `fetch_disputed_ids()` is a method on `FileOptimizedCsvReader` only, not on the trait, because
     only a file can be read twice.
   - Both readers use shared CSV parsing code.
-  - The reader yields `Result`, so bad rows reach the handler, which applies the error policy.
+  - The reader yields `Result`, so bad rows reach the pipeline, which applies the error policy.
 - **Writer:**
 
   ```rust
@@ -161,18 +161,18 @@ Decisions from the design brainstorm for the toy payments engine
   }
   ```
 
-- **Handler:**
+- **PaymentProcessingPipeline:**
 
   ```rust
-  pub struct Handler<R, W, S> { reader: R, writer: W, engine: PaymentsEngine<S> }
+  pub struct PaymentProcessingPipeline<R, W, S> { reader: R, writer: W, engine: PaymentsEngine<S> }
 
-  impl<R: TransactionReader, W: AccountsWriter, S: TxStore> Handler<R, W, S> {
-      pub fn run(self) -> Result<(), HandlerError> { /* for each tx → handle(); then write */ }
+  impl<R: TransactionReader, W: AccountsWriter, S: TxStore> PaymentProcessingPipeline<R, W, S> {
+      pub fn run(self) -> Result<(), PipelineError> { /* for each tx → process_row(); then write */ }
   }
   ```
 
   - The caller builds the engine, so the caller picks the store.
-  - The per-item error policy lives in one private method, `handle`.
+  - The per-item error policy lives in one private method, `process_row`.
   - `run` only returns errors that stop the whole run (failed read or write).
 - **CLI:** `cargo run -- <file> [--mode basic|two-pass]`, parsed with `clap`.
   - The flag is optional and defaults to `basic`, so `cargo run -- transactions.csv` (the
@@ -187,24 +187,24 @@ Decisions from the design brainstorm for the toy payments engine
   ```rust
   // two-pass
   let mut reader = FileOptimizedCsvReader::new(path);
-  let store = MemoryStore::only(reader.disputed_ids()?);
-  // build engine with store, then Handler::new(reader, writer, engine).run()
+  let store = MemoryStore::only(reader.fetch_disputed_ids()?);
+  // build engine with store, then PaymentProcessingPipeline::new(reader, writer, engine).run()
   ```
 
   - The scorer only runs the default. On very large files `basic` uses more memory; the
     README points reviewers to `--mode two-pass`.
 
 - **Async:** only the sync path is built now. A later `run_async` would be a second `impl`
-  block on the same `Handler`, with `AsyncTransactionReader` / `AsyncAccountsWriter` bounds,
-  behind an `async` cargo feature. The engine works for both, because `process` never waits
-  on I/O.
+  block on the same `PaymentProcessingPipeline`, with `AsyncTransactionReader` /
+  `AsyncAccountsWriter` bounds, behind an `async` cargo feature. The engine works for both,
+  because `process` never waits on I/O.
 - **Directory layout:**
 
   ```text
   src/
     lib.rs
-    main.rs            // CLI: parse args, build reader/store/writer, run handler
-    handler.rs         // Handler + TransactionReader / AccountsWriter traits
+    main.rs            // CLI: parse args, build reader/store/writer, run pipeline
+    pipeline.rs        // PaymentProcessingPipeline + TransactionReader / AccountsWriter traits
     domain/
       types.rs         // ClientId, TxId, Amount
       transaction.rs   // Transaction enum, deposit state
@@ -224,7 +224,7 @@ Decisions from the design brainstorm for the toy payments engine
 
 ## 8. Concurrent streams
 
-- Streams are assumed independent: each one gets its own handler, engine and store, so
+- Streams are assumed independent: each one gets its own pipeline, engine and store, so
   nothing is shared and nothing needs a lock.
 - The memory figures above are per connection. Accounts top out around 5 MB, so the
   transaction store is what limits how many streams fit.
@@ -262,7 +262,7 @@ Decisions from the design brainstorm for the toy payments engine
   - Rejected transactions: `info` or `debug`.
 - **Error types:**
   - The library defines its errors as enums with `thiserror`: the domain error `TxError`,
-    and likewise `ReadError`, `WriteError` and `HandlerError`. Callers that embed the crate
+    and likewise `ReadError`, `WriteError` and `PipelineError`. Callers that embed the crate
     can match on each case.
   - The CLI (`main.rs`) uses `anyhow` to add context (e.g. which file failed to open) and to
     print the error and exit non-zero.
@@ -322,7 +322,7 @@ Decisions from the design brainstorm for the toy payments engine
   output goes to a temp file (`tempfile`), which is then checked. Proves the crate can be
   embedded.
 - **Later, not now:** a `proptest` property test comparing both modes on random sequences;
-  running several embedded handlers on threads.
+  running several embedded pipelines on threads.
 
 ## 13. Dependencies
 

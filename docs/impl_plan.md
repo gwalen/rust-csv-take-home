@@ -40,10 +40,10 @@ hello-world `main.rs`). Toolchain: rustc 1.97.1.
 | 3    | `TxStore` trait and `MemoryStore`          | `domain/tx_store.rs`, `storage/memory_store.rs` |
 | 4    | `PaymentsEngine`                           | `domain/engine.rs`                              |
 | 5    | `CsvRow` → `Transaction`                   | `input/csv_row.rs`                              |
-| 6    | Ports: reader/writer traits and their errors | `handler.rs` (traits only), `errors.rs`       |
+| 6    | Ports: reader/writer traits and their errors | `pipeline.rs` (traits only), `errors.rs`      |
 | 7    | CSV readers                                | `input/csv_parse.rs`, `csv_stream_reader.rs`, `csv_file_reader.rs` |
 | 8    | CSV writer                                 | `output/csv_writer.rs`                          |
-| 9    | `Handler`                                  | `handler.rs`                                    |
+| 9    | `PaymentProcessingPipeline`                | `pipeline.rs`                                   |
 | 10   | CLI                                        | `main.rs`                                       |
 | 11   | Sample data, integration tests, README check | `tests/`                                      |
 
@@ -61,7 +61,7 @@ tested before any I/O exists.
 anyhow = "1"
 clap = { version = "4", features = ["derive"] }
 csv = "1"
-rust_decimal = { version = "1.43", features = ["serde"] }
+rust_decimal = { version = "1.43", features = ["serde", "serde-str"] }
 serde = { version = "1", features = ["derive"] }
 thiserror = "2"
 tracing = "0.1"
@@ -81,10 +81,10 @@ Create the layout from BR §7 with empty modules, so later steps only fill files
 
 ```text
 src/
-  lib.rs             // pub mod domain, input, output, storage, handler, errors; re-exports
+  lib.rs             // pub mod domain, input, output, storage, pipeline, errors; re-exports
   main.rs
-  handler.rs         // Handler + TransactionReader / AccountsWriter traits
-  errors.rs          // ReadError, WriteError, HandlerError
+  pipeline.rs        // PaymentProcessingPipeline + TransactionReader / AccountsWriter traits
+  errors.rs          // ReadError, WriteError, PipelineError
   domain/{mod.rs, types.rs, transaction.rs, account.rs, engine.rs, tx_store.rs, error.rs}
   input/{mod.rs, csv_row.rs, csv_parse.rs, csv_stream_reader.rs, csv_file_reader.rs}
   output/{mod.rs, csv_writer.rs}
@@ -95,51 +95,66 @@ Two files are not listed in BR §7:
 
 - `input/csv_parse.rs` holds the parsing loop that both readers share (BR §7: "Both readers use
   shared CSV parsing code"). Step 7 describes it.
-- `errors.rs` holds the errors of the reader and writer ports and of the handler. Step 6
+- `errors.rs` holds the errors of the reader and writer ports and of the pipeline. Step 6
   describes it.
 
 `lib.rs` re-exports the types an embedder needs at the crate root. The README's library example
 uses them unqualified: `GenericCsvStreamReader`, `CsvAccountsWriter`, `PaymentsEngine`,
-`MemoryStore`, `Handler`.
+`MemoryStore`, `PaymentProcessingPipeline`.
 
 ### domain/types.rs
 
 ```rust
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, PartialOrd, Ord, Deserialize)]
-#[serde(transparent)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, PartialOrd, Ord)]
 pub struct ClientId(pub u16);
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, PartialOrd, Ord, Deserialize)]
-#[serde(transparent)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, PartialOrd, Ord)]
 pub struct TxId(pub u32);
 
-#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, PartialOrd, Ord, Deserialize)]
-#[serde(transparent)]
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, PartialOrd, Ord)]
 pub struct Amount(Decimal);
+
+/// Amount of a deposit or withdrawal: positive, with at most 4 decimal places.
+pub struct TxAmount(Amount);
 ```
 
-`Amount` is a general signed value, because `available` can go negative (BR §5). Rules that apply
-only to amounts in input rows, such as "must be positive", are checked in step 5, not here.
+`Amount` is a general signed value, because `available` can go negative (BR §5). The rules that
+apply only to the amount of a deposit or withdrawal ("must be positive", "at most 4 decimal
+places") belong to `TxAmount`. `TxAmount::new(Amount)` checks them and is the only way to build
+one, so `Transaction` can't carry an invalid amount, whoever builds it: the CSV reader, another
+reader, or a direct library caller. `From<TxAmount> for Amount` gives the value back.
 
 `Amount` exposes only what the rest of the code needs, so the representation can be swapped
 later (BR §2):
 
-- `checked_add` and `checked_sub`, both returning `Option<Amount>`;
+- `checked_add` and `checked_sub`, both returning `Option<Amount>`. They call `Decimal`'s own
+  `checked_add` and `checked_sub`, which return `None` only on overflow. Digits that don't fit
+  in 96 bits are rounded (`Decimal::MAX + 0.4` gives `Decimal::MAX`). Real balances never get
+  near that size;
 - `ZERO`, `is_positive()`, `decimal_places()`;
+- a `FromStr` impl that parses the exact value or fails, never rounds: it drops trailing
+  fractional zeros, then calls `Decimal::from_str_exact`. Like `Decimal`, it accepts `_` as a
+  digit separator, so `1_000` is 1000. `TxAmount`'s `FromStr` uses it, then calls
+  `TxAmount::new`;
 - a `Display` impl that prints at most 4 decimal places: `round_dp(4)` then `normalize()`,
   so `1.5000` prints as `1.5`. Watch for negative zero. `normalize()` must not let `-0` print
   as `-0`; add a test.
 
 There is no `+` or `-` operator on `Amount`, so unchecked arithmetic can't be written by mistake.
 
-`serde(transparent)` makes `Amount` deserialize the way `Decimal` does. With the `serde` feature
-that accepts a string, which is what the `csv` crate passes in.
+The ID and amount types are not deserialized directly. The CSV row keeps its fields as text and
+parses them itself (step 5). The `serde-str` feature is still needed by the integration-test
+helper (step 11), which deserializes output amounts as `Decimal`: with only `serde`, `Decimal`
+calls `deserialize_any`, the `csv` crate infers an `f64`, and long amounts lose digits.
 
 ### Tests
 
 - `Display`: `1.5` → `"1.5"`, `1.0000` → `"1"`, `-2.25` → `"-2.25"`, zero → `"0"`.
 - `checked_add` returns `None` on overflow (`Decimal::MAX` plus 1).
-- `decimal_places()` of `"1.2345"` is 4, of `"1.23456"` is 5.
+- `TxAmount` rejects `0`, `-1`, `1.23456` and `1.00001`, accepts `1.2345`, and accepts `1`
+  followed by 30 zeros after the point.
+- A `TxAmount` text that `Decimal::from_str` would round (`Decimal::MAX` followed by `.00001`)
+  is rejected.
 
 Commit point: "Add domain base types".
 
@@ -179,12 +194,12 @@ pub struct Account {
 - Setters are `pub(crate)`, because only the engine may change an account.
 - `total()` is computed as `available + held`; it is never stored (BR §5).
 - `total()` uses `checked_add` plus an `expect`. This is the one allowed `expect`. It can't fire
-  because the engine keeps an invariant: **`available + held` always fits.**
-  - A deposit is the only operation that raises the total, and it checks the new total before
-    applying (step 4).
-  - Disputes and resolves move money between `available` and `held`, so the total stays the
-    same.
-  - Withdrawals and chargebacks only lower the total.
+  because the engine keeps an invariant: **`available + held` always fits.** Every engine
+  method checks that `available.checked_add(held)` returns `Some` for the new balances before
+  it writes them (step 4). `total()` makes the same call on the same values, so it can't fail.
+  The check is needed on every change, not only on deposits: `Decimal` rounds, so a dispute can
+  raise `held` without lowering `available` by the same amount when the balance is near
+  `Decimal::MAX`.
 
   Put this reasoning in a comment next to the `expect`.
 
@@ -242,19 +257,19 @@ The struct from BR §6:
 ```rust
 #[derive(Default)]
 pub struct MemoryStore {
-    keep: Option<HashSet<TxId>>,             // None: keep every deposit
+    kept_tx_ids: Option<HashSet<TxId>>,      // None: keep every deposit
     deposits: HashMap<TxId, StoredDeposit>,  // Some(ids): keep only these
 }
 
 impl MemoryStore {
-    pub fn only(keep: HashSet<TxId>) -> Self { ... }
+    pub fn only(kept_tx_ids: HashSet<TxId>) -> Self { ... }
 }
 ```
 
 `insert` does three things, in this order:
 
 1. If the ID is already in `deposits`, return `DuplicateTx`.
-2. If `keep` is `Some` and doesn't contain the ID, return `Ok` without storing.
+2. If `kept_tx_ids` is `Some` and doesn't contain the ID, return `Ok` without storing.
 3. Otherwise store the deposit.
 
 ### Tests (BR §12)
@@ -282,7 +297,7 @@ pub struct PaymentsEngine<S: TxStore> {
 
 impl<S: TxStore> PaymentsEngine<S> {
     pub fn new(store: S) -> Self;
-    pub fn process(&mut self, tx: Transaction) -> Result<(), TxError>;
+    pub fn process(&mut self, transaction: Transaction) -> Result<(), TxError>;
     pub fn accounts(&self) -> impl Iterator<Item = (&ClientId, &Account)>;
 }
 ```
@@ -291,7 +306,12 @@ impl<S: TxStore> PaymentsEngine<S> {
 
 **Every method checks everything first and changes state last.** A rejected transaction must
 leave both the account and the store unchanged. So each method computes the new balances with
-checked arithmetic, returns early on any error, and only then writes.
+checked arithmetic, checks that the new total (`available + held`) fits, returns early on any
+error, and only then writes. The total check is one private function, `check_total_fits`; it
+returns `Overflow` when the total doesn't fit.
+
+`process` turns the `TxAmount` of a deposit or withdrawal into an `Amount`. The engine doesn't
+check positivity or precision again, because `TxAmount` already guarantees them.
 
 ### Rules per transaction
 
@@ -311,14 +331,15 @@ is never stored.
 1. Get or create the account. See decision 1 at the end.
 2. If it is locked: `AccountLocked`.
 3. If `available < amount`: `InsufficientFunds`.
-4. Subtract (checked) and write. The withdrawal is not stored.
+4. Subtract (checked), check the new total, and write. The withdrawal is not stored.
 
 **Dispute:**
 
 1. `store.get_mut(tx)`. If missing: `UnknownTx`.
 2. If the deposit's client differs from the row's client: `ClientMismatch`.
 3. If the state is not `Settled`: `InvalidState`.
-4. `available −= amount`, `held += amount`, both checked. Then the state becomes `Disputed`.
+4. `available −= amount`, `held += amount`, both checked, then the total check. Then the state
+   becomes `Disputed`.
 
 The account lock is not checked here. A locked account still accepts disputes, resolves and
 chargebacks (BR §5).
@@ -342,7 +363,7 @@ through `&mut self` helper methods while holding one of them.
 Write a small helper so each test reads like the CSV it stands for:
 
 ```rust
-fn run(txs: &[Transaction]) -> PaymentsEngine<MemoryStore>;  // ignores Err results
+fn process_transactions(transactions: &[Transaction]) -> PaymentsEngine<MemoryStore>;  // ignores Err results
 ```
 
 Each test then checks `available`, `held`, `total` and `locked` for each client.
@@ -369,7 +390,10 @@ Edge cases, one test each:
 - a withdrawal larger than `available` changes nothing; withdrawing exactly `available` works;
 - deposit 10, withdraw 10, dispute the deposit → `available` is −10, `held` 10, total 0;
 - a duplicate deposit ID is rejected and its amount is not credited;
-- a deposit that would overflow is rejected and leaves the account unchanged.
+- a deposit that would overflow is rejected and leaves the account unchanged;
+- deposit `Decimal::MAX`, deposit `0.4` twice, dispute both: `Decimal` rounds, so each dispute
+  raises `held` without lowering `available`. The second dispute would push the total past
+  `Decimal::MAX`, so it is rejected with `Overflow` and `total()` still works.
 
 For the "ignored" cases, also assert which `TxError` variant `process` returned. That proves the
 row was rejected for the intended reason, not by accident.
@@ -384,54 +408,55 @@ Commit point: "Add payments engine".
 
 ```rust
 #[derive(Deserialize)]
-#[serde(rename_all = "lowercase")]
-pub enum TxType { Deposit, Withdrawal, Dispute, Resolve, Chargeback }
-
-#[derive(Deserialize)]
-pub struct CsvRow {
+pub struct CsvRow<'a> {
     #[serde(rename = "type")]
-    pub tx_type: TxType,
-    pub client: ClientId,
-    pub tx: TxId,
-    pub amount: Option<Amount>,
+    pub tx_type: &'a str,
+    pub client: &'a str,
+    pub tx: &'a str,
+    pub amount: Option<&'a str>,
 }
 
-impl TryFrom<CsvRow> for Transaction {
+impl TryFrom<CsvRow<'_>> for Transaction {
     type Error = RowError;
     ...
 }
 ```
 
+The fields are untrimmed text borrowed from the reader's record, so no row allocates. Serde
+still maps them to columns by header name. `TryFrom` trims each field, then parses it:
+
+- `client` and `tx` as `u16` and `u32`;
+- `type` by matching the lowercase names (decision 4);
+- `amount` with `TxAmount`'s `FromStr`, only for deposits and withdrawals. For dispute,
+  resolve and chargeback the amount text is dropped without being parsed (BR §3), so
+  `dispute,1,1,abc` is a plain dispute.
+
 A dispute row may have no amount column at all (`dispute,1,1`) or an empty one
-(`dispute,1,1,`). Two pieces already handle both, so no extra serde attribute is needed:
+(`dispute,1,1,`):
 
 - `flexible(true)` on the reader (step 7) lets a row have fewer fields than the header.
-- `amount: Option<Amount>` becomes `None` when the field is missing or empty, because serde
-  treats a missing `Option` field as `None`.
-
-This was checked against `csv` 1 and `rust_decimal` 1.43. `dispute, 1, 1`, `dispute, 1, 1,` and
-`resolve,1,1, ` all parse with `amount: None`. Step 7 keeps a test for it.
+- `amount: Option<&str>` becomes `None` when the field is missing or empty, because serde
+  treats a missing `Option` field as `None`. A blank amount (`"  "`) is trimmed to empty and
+  counts as missing too.
 
 `RowError` (thiserror) lists why a row is bad:
 
+- `ExtraFields`: the row has more fields than the header (step 7 checks it);
+- `UnknownType`, `InvalidClient`, `InvalidTx`: a field that doesn't parse;
 - `MissingAmount`: deposit or withdrawal without an amount;
-- `NonPositiveAmount`: zero or negative;
-- `TooPrecise`: more than 4 decimal places. Rejected, not rounded (BR §10).
-
-For dispute, resolve and chargeback the amount is dropped without error (BR §3).
+- `InvalidAmount(TxAmountError)`: an amount that isn't an exact number, is zero or negative,
+  or has more than 4 decimal places. Rejected, not rounded (BR §10).
 
 ### Tests (BR §12)
 
-These test `TryFrom` directly with a built `CsvRow`. Whitespace is tested in step 7, because
-trimming is the reader's job.
+These test `TryFrom` directly with a built `CsvRow`. Whitespace is tested in step 7, through
+the reader. The amount rules themselves are tested on `TxAmount` in step 1.
 
-- each of the five types converts to the matching variant;
-- a deposit and a withdrawal without an amount → `MissingAmount`;
-- `0` and `-1` → `NonPositiveAmount`;
-- `1.23456` → `TooPrecise`; `1.2345` is accepted;
-- `1.00000` is accepted, because trailing zeros are stripped before counting (decision 2);
-  `1.00001` → `TooPrecise`;
-- a dispute with an amount converts to a plain `Dispute`.
+- each of the five types converts to the matching variant, and a dispute with an amount
+  converts to a plain `Dispute`;
+- a deposit without an amount and a withdrawal with a blank one → `MissingAmount`;
+- a deposit of `-1` → `InvalidAmount(NonPositive)`;
+- `Deposit` (capitalized) → `UnknownType` (decision 4).
 
 Commit point: "Add CSV row conversion".
 
@@ -441,7 +466,7 @@ Commit point: "Add CSV row conversion".
 
 Defining the traits before their implementations keeps steps 7 and 8 independent of each other.
 
-### handler.rs (this step adds the traits only)
+### pipeline.rs (this step adds the traits only)
 
 ```rust
 pub trait TransactionReader {
@@ -458,24 +483,24 @@ Return-position `impl Trait` in a trait works on the current toolchain.
 
 ### errors.rs
 
-The errors of the ports and the handler, all with thiserror:
+The errors of the ports and the pipeline, all with thiserror:
 
 ```rust
 pub enum ReadError {
-    BadRow { line: u64, reason: String },  // the handler logs it and continues
-    Io(#[from] std::io::Error),            // the handler stops the run
+    BadRow { line: u64, reason: String },  // the pipeline logs it and continues
+    Io(#[from] std::io::Error),            // the pipeline stops the run
 }
 
 pub enum WriteError { Io(#[from] std::io::Error) }
 
-pub enum HandlerError {
+pub enum PipelineError {
     Read(#[from] ReadError),
     Write(#[from] WriteError),
 }
 ```
 
-BR §10 names these errors but doesn't place them. They get their own file, so `handler.rs` holds
-only the traits and the `Handler`.
+BR §10 names these errors but doesn't place them. They get their own file, so `pipeline.rs`
+holds only the traits and the `PaymentProcessingPipeline`.
 
 Two error types stay elsewhere:
 
@@ -484,7 +509,7 @@ Two error types stay elsewhere:
   The readers turn it into `ReadError::BadRow`.
 
 `ReadError` deliberately has one fatal variant and one per-row variant. That split is how the
-handler knows whether to continue (BR §10).
+pipeline knows whether to continue (BR §10).
 
 Commit point: none, this step is small. Fold it into step 7.
 
@@ -494,21 +519,16 @@ Commit point: none, this step is small. Fold it into step 7.
 
 ### input/csv_parse.rs (shared)
 
-One function builds the `csv` reader the same way for both readers:
-
-```rust
-pub(crate) fn csv_reader<R: Read>(source: R) -> csv::Reader<R> {
-    csv::ReaderBuilder::new()
-        .trim(csv::Trim::All)
-        .flexible(true)
-        .from_reader(source)
-}
-```
-
-One iterator struct, `CsvTransactions<R>`, turns that reader into
-`Result<Transaction, ReadError>` items:
+One iterator struct, `CsvTransactions<R>`, is used by both readers. `CsvTransactions::new(source)`
+builds the `csv` reader the same way for both (`flexible(true)`), reads the header row and trims
+it once. The iterator yields `Result<Transaction, ReadError>` items:
 
 - It reads into one reused `StringRecord` with `read_record`, so no allocation happens per row.
+  The reader has no `Trim` setting: in `csv` 1.4, `Trim::All` rebuilds the record for every
+  row. The fields are trimmed as borrowed slices during conversion instead (step 5).
+- It rejects a record with more fields than the header as `RowError::ExtraFields`. Without
+  this check, deserialization stops at the last header, so `deposit,1,7,10,25` would credit
+  10. A record with fewer fields is still allowed, so the amount can be left out.
 - It deserializes with `record.deserialize::<CsvRow>(Some(&headers))`, then converts with
   `Transaction::try_from`.
 - It gets the line number from `record.position()`, for the `BadRow` log line.
@@ -528,36 +548,42 @@ One iterator struct, `CsvTransactions<R>`, turns that reader into
 pub struct GenericCsvStreamReader<R: Read> { source: R }
 ```
 
-Its `transactions` returns `CsvTransactions` over `csv_reader(self.source)`. It reads once and
+Its `transactions` returns `CsvTransactions::new(self.source)`. It reads once and
 never seeks.
 
 ### input/csv_file_reader.rs
 
 ```rust
-pub struct FileOptimizedCsvReader { path: PathBuf }
+pub struct FileOptimizedCsvReader { transactions_file: File }
 
 impl FileOptimizedCsvReader {
-    pub fn new(path: impl Into<PathBuf>) -> Self;
-    pub fn disputed_ids(&self) -> Result<HashSet<TxId>, ReadError>;
+    pub fn open(path: impl AsRef<Path>) -> io::Result<Self>;
+    pub fn fetch_disputed_ids(&self) -> Result<HashSet<TxId>, ReadError>;
 }
 ```
 
-- `disputed_ids` opens the file, runs the same parser, and collects the `tx` of every
+- `open` opens the file once and refuses anything that isn't a regular file (a pipe, FIFO
+  or `/dev/stdin` fed by a pipe) with an `InvalidInput` error, because such a source can't be
+  read twice. Opening the path twice would also break `/dev/stdin` redirected from a file,
+  since both opens share one file offset on macOS.
+- `fetch_disputed_ids` reads the file, runs the same parser, and collects the `tx` of every
   `Dispute`. It skips bad rows silently (BR §6) but returns `Io` errors.
 - Resolves and chargebacks don't need collecting. They only act on a deposit that was
   disputed first, and that deposit's ID is already in the set.
-- `transactions` opens the file again and behaves like the stream reader. This second pass is
+- `transactions` rewinds the file to the start and behaves like the stream reader. This second pass is
   the one whose bad rows get logged.
 
 ### Tests
 
 These use in-memory input (`&[u8]`) for the stream reader, and `tempfile` for the file reader.
 
-- Rows with spaces around every field parse (BR §1: `Trim::All`).
+- Rows with spaces around every field, and around the header names, parse (BR §1).
 - `dispute,1,1` (no trailing comma) and `dispute,1,1,` both parse.
+- `dispute,1,1,abc` parses as a dispute; the amount is not parsed.
+- `deposit,1,7,10,25` under a four-column header gives `BadRow`.
 - An unknown type gives `BadRow`, and the rows after it still come through.
 - The `BadRow` line number points at the bad row.
-- `disputed_ids` on a file with disputes on tx 3 and tx 7 returns `{3, 7}`, and ignores a bad
+- `fetch_disputed_ids` on a file with disputes on tx 3 and tx 7 returns `{3, 7}`, and ignores a bad
   row in between.
 - A header-only file yields no transactions.
 
@@ -574,6 +600,9 @@ pub struct CsvAccountsWriter<W: Write> { inner: csv::Writer<W> }
 ```
 
 It writes the header `client,available,held,total,locked`, one row per account, then flushes.
+The header is written explicitly from a constant, with the `csv` writer's automatic headers
+turned off (`has_headers(false)`). Automatic headers are written only with the first row, so
+an input without accounts would print nothing.
 Amounts go through `Amount`'s `Display`, so they print with at most 4 decimal places.
 
 Use a private `#[derive(Serialize)]` row struct with string-typed amount fields, so the
@@ -592,25 +621,29 @@ Commit point: "Add CSV writer".
 
 ---
 
-## Step 9: Handler
+## Step 9: PaymentProcessingPipeline
 
-### handler.rs
+### pipeline.rs
 
 ```rust
-pub struct Handler<R, W, S> { reader: R, writer: W, engine: PaymentsEngine<S> }
+pub struct PaymentProcessingPipeline<R, W, S> { reader: R, writer: W, engine: PaymentsEngine<S> }
 
-impl<R: TransactionReader, W: AccountsWriter, S: TxStore> Handler<R, W, S> {
+impl<R: TransactionReader, W: AccountsWriter, S: TxStore> PaymentProcessingPipeline<R, W, S> {
     pub fn new(reader: R, writer: W, engine: PaymentsEngine<S>) -> Self;
-    pub fn run(self) -> Result<(), HandlerError>;
-    fn handle(&mut self, item: Result<Transaction, ReadError>) -> Result<(), HandlerError>;
+    pub fn run(self) -> Result<(), PipelineError>;
+    fn process_row(
+        engine: &mut PaymentsEngine<S>,
+        parsed_row: Result<Transaction, ReadError>,
+    ) -> Result<(), ReadError>;
 }
 ```
 
-`run` gets the iterator, calls `handle` per item, and then writes `engine.accounts()`.
+`run` gets the iterator, calls `process_row` for each `parsed_row`, and then writes
+`engine.accounts()`.
 
-`handle` is the only place with the per-item error policy (BR §7, §10):
+`process_row` is the only place with the per-item error policy (BR §7, §10):
 
-| Item                         | Action                                    |
+| `parsed_row`                 | Action                                    |
 |------------------------------|-------------------------------------------|
 | `Ok(tx)`, engine returns `Ok` | nothing                                   |
 | `Ok(tx)`, engine returns `TxError` | `tracing::info!`, continue           |
@@ -618,10 +651,11 @@ impl<R: TransactionReader, W: AccountsWriter, S: TxStore> Handler<R, W, S> {
 | `Err(ReadError::Io)`         | return the error, which stops the run     |
 
 Borrowing: `run` takes `self`, so destructure it first
-(`let Handler { reader, mut writer, mut engine } = self;`) and pass the engine into the loop.
-That way the reader is consumed and the engine stays mutable without fighting the borrow
-checker. If that makes `handle` awkward as a method, make it a free function taking
-`&mut PaymentsEngine<S>`; the rule "one private place for the policy" is what matters.
+(`let PaymentProcessingPipeline { reader, mut writer, mut engine } = self;`) and pass the
+engine into the loop. That way the reader is consumed and the engine stays mutable without
+fighting the borrow checker. If that makes `process_row` awkward as a method, make it a free
+function taking `&mut PaymentsEngine<S>`; the rule "one private place for the policy" is what
+matters.
 
 ### Tests
 
@@ -629,10 +663,10 @@ These use test doubles: a reader built from a `Vec<Result<Transaction, ReadError
 writer that records the accounts it received.
 
 - A `BadRow` in the middle is skipped, and the rows after it are applied.
-- An `Io` error stops the run, returns `HandlerError::Read`, and nothing is written.
+- An `Io` error stops the run, returns `PipelineError::Read`, and nothing is written.
 - A rejected transaction doesn't stop the run.
 
-Commit point: "Add handler".
+Commit point: "Add pipeline".
 
 ---
 
@@ -642,30 +676,32 @@ Commit point: "Add handler".
 
 ```rust
 #[derive(Parser)]
-struct Args {
-    input: PathBuf,
-    #[arg(long, value_enum, default_value_t = Mode::Basic)]
-    mode: Mode,
+struct CliArgs {
+    transactions_path: PathBuf,
+    #[arg(long, value_enum, default_value_t = ProcessingMode::Basic)]
+    mode: ProcessingMode,
 }
 
 #[derive(Clone, Copy, ValueEnum)]
-enum Mode { Basic, TwoPass }   // clap spells it `two-pass`
+enum ProcessingMode { Basic, TwoPass }   // clap spells it `two-pass`
 ```
 
 `main` returns `anyhow::Result<()>`:
 
-1. Set up `tracing_subscriber::fmt()` with `.with_writer(std::io::stderr)` and an `EnvFilter`
-   read from `RUST_LOG`. Default to `warn` when it is unset. See decision 3 at the end.
+1. Set up `tracing_subscriber::fmt()` with `.with_writer(std::io::stderr)`, `.with_ansi(false)`
+   and an `EnvFilter` read from `RUST_LOG`. Default to `warn` when it is unset. See decision 3
+   at the end. Logs carry no colour codes, even on a terminal.
 2. Parse the arguments.
 3. Build the writer: `CsvAccountsWriter::new(io::stdout().lock())`.
-4. Build the reader and store for the mode, then run the handler:
-   - `basic`: `File::open(&input)` with `.with_context(|| format!("cannot open {}", ...))`,
+4. Build the reader and store for the mode, then run the pipeline:
+   - `basic`: `File::open(transactions_path)` with `.with_context(|| format!("cannot open {}", ...))`,
      then `GenericCsvStreamReader` and `MemoryStore::default()`.
-   - `two-pass`: `FileOptimizedCsvReader::new(&input)`, then
-     `MemoryStore::only(reader.disputed_ids()?)`, again with context.
+   - `two-pass`: `FileOptimizedCsvReader::open(transactions_path)` with the same "cannot open"
+     context, then `MemoryStore::only(reader.fetch_disputed_ids()?)`, again with context.
 
 The two branches have different reader types, so each branch builds and runs its own
-`Handler`. Don't box the reader to share code; two short branches are clearer.
+`PaymentProcessingPipeline`. Don't box the reader to share code; two short branches are
+clearer.
 
 anyhow prints the error chain to stderr and exits with code 1 when `main` returns `Err`.
 
@@ -697,9 +733,10 @@ independent check; generating them from the program would prove nothing.
 | `ignored_references`       | Disputes on an unknown tx, a withdrawal, another client's deposit; resolve/chargeback on an undisputed tx |
 | `negative_available`       | Deposit 10, withdraw 10, dispute the deposit                  |
 | `insufficient_funds`       | A failed withdrawal leaves the balance unchanged              |
-| `bad_rows`                 | Unknown type, missing amount, 5 decimal places, zero and negative amounts, a garbage line |
+| `bad_rows`                 | Unknown type, missing amount, 5 decimal places, zero and negative amounts, a garbage line, a row with more fields than the header |
 | `precision_and_whitespace` | Amounts with 0–4 decimal places, extra spaces, missing trailing amount column |
 | `mixed_clients`            | A few clients interleaved out of order, around 30 rows        |
+| `header_only`              | No transactions: the output is the header line alone          |
 
 ### tests/common/mod.rs
 
@@ -712,9 +749,14 @@ Comparing those rows makes `1.5` equal to `1.5000` and ignores row order (BR §1
   `--mode two-pass`. Both outputs must equal the expected file. Write it as one loop over the
   directory, so a new pair is picked up without new code.
 - Run once without `--mode`, to prove `cargo run -- file.csv` (the scorer's form) works.
-- On `bad_rows`: stdout parses as a valid accounts CSV, and stderr is not empty.
+- On `bad_rows`: stdout parses as a valid accounts CSV, and stderr is not empty and holds no
+  ANSI escape byte (`\x1b`).
+- On `header_only`: stdout is exactly the header line. The loop above can't catch a missing
+  header, because an empty output parses to the same empty list of rows.
 - A missing file exits non-zero. No arguments exits non-zero. An unknown `--mode` exits
   non-zero.
+- `--mode two-pass` on `/dev/stdin` fed by a pipe exits non-zero, and on `/dev/stdin`
+  redirected from a file gives the expected accounts (Unix only).
 
 ### tests/embedding.rs
 
@@ -739,7 +781,7 @@ If code and README disagree, ask the user which one to change.
 
 Two README additions are already known:
 
-- The source layout block lists `handler.rs` but not `errors.rs`. Add an `errors.rs` line.
+- The source layout block lists `pipeline.rs` but not `errors.rs`. Add an `errors.rs` line.
 - Add the decisions from [Decisions made during planning](#decisions-made-during-planning):
   1, 2 and 4 under Assumptions, 3 under Usage.
 
@@ -770,9 +812,9 @@ this plan.
 
 2. **Trailing zeros past 4 places, e.g. `1.00000`.**
    The value has 4 or fewer significant decimal places, but the text has 5.
-   **Decision:** accept it. Strip trailing zeros with `normalize()` before counting the places.
-   Nothing is lost, because the value is exact. `1.00001` is still rejected. Add a test for both
-   in step 5.
+   **Decision:** accept it. Strip trailing fractional zeros from the text before parsing it
+   exactly, then count the places. Nothing is lost, because the value is exact. `1.00001` is
+   still rejected. Add a test for both in step 1.
 
 3. **Default log level when `RUST_LOG` is unset.**
    **Decision:** `warn`. Bad rows show up by default, and rejected transactions (`info`) appear

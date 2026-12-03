@@ -10,7 +10,8 @@ cargo run -- transactions.csv > accounts.csv
 ```
 
 - The input file is the first argument.
-- The account CSV goes to stdout.
+- The account CSV goes to stdout. It always starts with the header line, even when the input
+  has no transactions.
 - An optional `--mode` flag picks how the file is processed:
   - `--mode basic` (default): reads the file once and keeps every deposit in memory.
   - `--mode two-pass`: reads the file twice and keeps only deposits that are disputed
@@ -20,31 +21,32 @@ cargo run -- transactions.csv > accounts.csv
   cargo run -- transactions.csv --mode two-pass > accounts.csv
   ```
 
-- Logs go to stderr, so they never mix with the result. Set the level with `RUST_LOG`,
-  e.g. `RUST_LOG=warn`.
+- Logs go to stderr as plain text without colours, so they never mix with the result.
+  Set the level with `RUST_LOG`, e.g. `RUST_LOG=info`. The default is `warn`: bad rows
+  are logged, and rejected transactions (logged at `info`) appear only when asked for.
 
 ## Design
 
 The engine knows nothing about CSV, files or sockets. It takes one transaction at a time:
 
 ```rust
-pub fn process(&mut self, tx: Transaction) -> Result<(), TxError>
+pub fn process(&mut self, transaction: Transaction) -> Result<(), TxError>
 ```
 
 Everything around it can be swapped:
 
 ```text
-TransactionReader ──▶ Handler ──▶ PaymentsEngine ──▶ AccountsWriter
- (CSV file, stream)   (error policy)   (TxStore inside)   (CSV to stdout)
+TransactionReader ──▶ PaymentProcessingPipeline ──▶ PaymentsEngine ──▶ AccountsWriter
+ (CSV file, stream)        (error policy)           (TxStore inside)   (CSV to stdout)
 ```
 
 - **Readers** turn input into `Transaction`s:
   - `GenericCsvStreamReader` takes any `Read`, such as a file, stdin or a TCP stream. The CLI
     uses it in `basic` mode.
-  - `FileOptimizedCsvReader` takes a file path and can read it twice. The CLI uses it in
+  - `FileOptimizedCsvReader` opens a regular file and reads it twice. The CLI uses it in
     `two-pass` mode.
-- **`Handler`** connects a reader, the engine and a writer. It decides what happens to bad
-  rows and rejected transactions: they are logged and skipped.
+- **`PaymentProcessingPipeline`** connects a reader, the engine and a writer. It decides
+  what happens to bad rows and rejected transactions: they are logged and skipped.
 - **`TxStore`** is the trait for storing past deposits so they can be disputed later. The
   only implementation is in memory.
 
@@ -53,7 +55,8 @@ Source layout:
 ```text
 src/
   main.rs      CLI wiring
-  handler.rs   Handler + reader/writer traits
+  pipeline.rs  PaymentProcessingPipeline + reader/writer traits
+  errors.rs    reader, writer and pipeline errors
   domain/      types, transactions, accounts, engine, TxStore trait, errors
   input/       CSV row parsing and readers
   output/      CSV writer
@@ -64,8 +67,11 @@ src/
 
 - **IDs:** `ClientId(u16)` and `TxId(u32)` are newtypes, so the compiler stops a tx ID from
   being passed where a client ID is expected.
-- **Amounts:** `Amount` wraps `rust_decimal::Decimal`. Arithmetic is exact and
-  overflow-checked, and the rest of the code doesn't depend on the representation.
+- **Amounts:** `Amount` wraps `rust_decimal::Decimal`. Arithmetic is overflow-checked with
+  `Decimal`'s `checked_add` and `checked_sub`. The rest of the code
+  doesn't depend on the representation. A deposit or withdrawal carries a `TxAmount`, which
+  can only be built positive with at most 4 decimal places, so the engine never sees an
+  invalid amount, whoever builds the transaction.
 - **Transactions:** each CSV row is parsed into a flat `CsvRow`, then converted into a
   `Transaction` enum. Only deposits and withdrawals carry an amount, so a dispute with an
   amount, or a deposit without one, can't be represented.
@@ -103,12 +109,22 @@ Any dispute, resolve or chargeback that doesn't fit the current state is ignored
   depend on the balance.
 - **Bad rows are logged to stderr and skipped**, and processing continues. Bad rows are:
   - rows that can't be parsed;
+  - rows with more fields than the header;
   - deposits or withdrawals without an amount;
   - zero or negative amounts;
   - amounts with more than 4 decimal places. These are rejected, not rounded, because
     silently changing an amount is worse for a bank than refusing it.
+- **Only deposits and withdrawals create an account**, even when the engine rejects them
+  (a bad row never creates one). A
+  withdrawal by a new client therefore gives an all-zero row in the output. Disputes,
+  resolves and chargebacks never create one: they act only on a deposit of the same client,
+  and that deposit already created the account.
+- **Trailing zeros don't count as decimal places.** `1.00000` is accepted as `1`, because the
+  value is exact. `1.00001` is rejected.
+- **The `type` column is lowercase only**, as in the spec's examples. `Deposit` is a bad row
+  and is logged, so a mistake is visible rather than silently guessed.
 - **An amount on a dispute, resolve or chargeback row is ignored.** The row is processed
-  normally, as if the amount column were empty.
+  normally, as if the amount column were empty, even when the amount isn't a number.
 - **Transaction IDs are unique**, as the spec promises. See
   [Known limitations](#known-limitations) for what happens if they aren't.
 
@@ -156,7 +172,8 @@ possible tx IDs are deposits, which is about 103 GB of raw data. To keep it smal
 The engine doesn't know about this. Deciding what to keep is internal to the store. The
 result is the same as keeping every deposit.
 
-This needs a file, because a stream can't be read twice. A stream reader uses the same store
+This needs a regular file, because a stream can't be read twice: `two-pass` on a pipe, FIFO
+or `/dev/stdin` fed by a pipe exits with an error. A stream reader uses the same store
 without the filter.
 
 The default is `basic`, because it reads the file only once and is the simplest path. The
@@ -166,7 +183,7 @@ deposits.
 ### Concurrent streams
 
 If the code ran in a server handling thousands of concurrent TCP streams, each stream would
-get its own handler, engine and store. Streams are assumed independent, so nothing is shared
+get its own pipeline, engine and store. Streams are assumed independent, so nothing is shared
 and nothing needs a lock.
 
 The memory figures above are per connection. Accounts top out around 5 MB, so the deposit
@@ -181,7 +198,7 @@ with any input that implements `Read`, for example CSV received over a socket:
 let reader = GenericCsvStreamReader::new(input);            // any Read
 let writer = CsvAccountsWriter::new(File::create(path)?);   // any Write
 let engine = PaymentsEngine::new(MemoryStore::default());
-Handler::new(reader, writer, engine).run()?;
+PaymentProcessingPipeline::new(reader, writer, engine).run()?;
 ```
 
 `tests/embedding.rs` runs exactly this, with the input held in memory and the output written
@@ -199,13 +216,15 @@ to a temp file.
   - withdrawals with too little money;
   - `available` going negative.
 - **Unit tests for parsing** cover spaces, missing amounts, more than 4 decimal places, zero
-  and negative amounts, unknown types, and an amount on a dispute row.
+  and negative amounts, amounts that would be rounded, unknown types, rows with more fields
+  than the header, and an amount on a dispute row.
 - **Unit tests for the store** cover the two-pass filter and duplicate IDs.
 - **CLI integration tests** run the real binary on the sample files in `tests/data/`. Each
   file runs in both `--mode basic` and `--mode two-pass`, and both outputs must equal
   `<name>.expected.csv`, so the two modes are proven to agree. Other CLI tests check that
   stdout holds only the CSV even when the input has bad rows, and that a missing file gives
-  a non-zero exit code.
+  a non-zero exit code, and that a header-only input prints the header line. On Unix, they
+  also check that `two-pass` refuses a pipe and reads `/dev/stdin` redirected from a file.
 - **Output comparison** ignores row order and decimal formatting (`1.5` equals `1.5000`),
   as the task allows.
 - **Embedding test**: see [Using it as a library](#using-it-as-a-library).
