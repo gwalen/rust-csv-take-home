@@ -3,6 +3,9 @@
 Decisions from the design brainstorm for the toy payments engine
 (task: `docs-prv/Rust_Coding_Challenge.md`, starting notes: `docs/initial_notes.md`).
 
+Note: the two-pass mode and `--mode` flag were later moved to the
+`basic-and-two-pass-optimization-modes` branch; this branch builds only the basic mode.
+
 ## 1. Input and streaming
 
 - Read the CSV row by row with the `csv` crate (`Reader::deserialize`). The input file is

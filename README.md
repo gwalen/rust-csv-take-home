@@ -29,7 +29,7 @@ TransactionReader ──▶ PaymentProcessingPipeline ──▶   AccountsWriter
 
 - **Readers** turn input into `Transaction`s:
   - `GenericCsvStreamReader` takes any `Read`, such as a file, stdin or a TCP stream. The CLI
-    uses it in `basic` mode.
+    uses it to read the input file.
 - **`PaymentProcessingPipeline`** connects a reader, the engine and a writer. It decides
   what happens to bad rows and rejected transactions: they are logged and skipped.
 - **`TxStore`** is the trait for storing past deposits so they can be disputed later. The
@@ -117,6 +117,19 @@ there are two possible endings.
 A correct reversal of the withdrawal would leave a total of 100. Supporting it would need a
 second set of rules that the spec doesn't describe, so withdrawal disputes are ignored.
 
+## Efficiency
+
+The input is read row by row, so it is never loaded into memory whole. Two things stay in
+memory:
+
+- **Accounts:** one entry per client, 40 bytes each (measured). With all 65,536 possible
+  clients, the `HashMap` takes about 5.4 MB.
+- **Past deposits:** a deposit has to be kept in case a later row disputes it. Each entry is
+  24 bytes (measured). Withdrawals are never stored, because they can't be disputed.
+
+The deposit store is the part that can grow large. In the worst case all ~4.3 billion
+possible tx IDs are deposits, which is about 103 GB of raw data.
+
 ### Concurrent streams
 
 If the code ran in a server handling thousands of concurrent TCP streams, each stream would
@@ -125,6 +138,16 @@ and nothing needs a lock.
 
 The memory figures above are per connection. Accounts top out around 5 MB, so the deposit
 store is what limits how many streams fit at once.
+
+### Possible optimizations
+
+- **Two-pass mode for files.** A first pass reads the file and collects the tx IDs that
+  dispute rows point to. The second pass processes every row, and the store keeps only the
+  deposits in that set. Memory for past deposits then drops to the disputed ones, and the
+  result is the same. It needs a regular file, because a stream can't be read twice. It is
+  implemented on the `basic-and-two-pass-optimization-modes` branch.
+- **Disk-backed `TxStore`**, e.g. RocksDB, for when the deposits don't fit in memory. The
+  engine stays the same, because it only uses the `TxStore` trait.
 
 ## Using it as a library
 
@@ -146,8 +169,8 @@ to a temp file.
 - **Unit tests** cover the engine (every transaction type and the dispute edge cases), CSV
   parsing, the pipeline, the deposit store and the output writer.
 - **Integration tests** in `tests/`:
-  - `cli.rs` runs the binary on the sample files in `tests/data/` in both modes and compares
-    the output with `<name>.expected.csv`, ignoring row order and decimal formatting;
+  - `cli.rs` runs the binary on the sample files in `tests/data/` and compares the output
+    with `<name>.expected.csv`, ignoring row order and decimal formatting;
   - `embedding.rs` runs the pipeline as a library; see
     [Using it as a library](#using-it-as-a-library).
 

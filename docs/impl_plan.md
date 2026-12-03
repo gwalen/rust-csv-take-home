@@ -41,7 +41,7 @@ hello-world `main.rs`). Toolchain: rustc 1.97.1.
 | 4    | `PaymentsEngine`                           | `domain/engine.rs`                              |
 | 5    | `CsvRow` → `Transaction`, `RowError`       | `input/csv_row.rs`, `input/errors.rs`           |
 | 6    | Ports: reader/writer traits and their errors | `pipeline.rs` (traits only), `errors.rs`      |
-| 7    | CSV readers                                | `input/csv_parse.rs`, `csv_generic_stream_reader.rs`, `csv_file_optimized_reader.rs` |
+| 7    | CSV reader                                 | `input/csv_parse.rs`, `csv_generic_stream_reader.rs` |
 | 8    | CSV writer                                 | `output/csv_writer.rs`                          |
 | 9    | `PaymentProcessingPipeline`                | `pipeline.rs`                                   |
 | 10   | CLI                                        | `main.rs`                                       |
@@ -86,15 +86,15 @@ src/
   pipeline.rs        // PaymentProcessingPipeline + TransactionReader / AccountsWriter traits
   errors.rs          // ReadError, WriteError, PipelineError
   domain/{mod.rs, types.rs, transaction.rs, account.rs, engine.rs, tx_store.rs, error.rs}
-  input/{mod.rs, csv_row.rs, errors.rs, csv_parse.rs, csv_generic_stream_reader.rs, csv_file_optimized_reader.rs}
+  input/{mod.rs, csv_row.rs, errors.rs, csv_parse.rs, csv_generic_stream_reader.rs}
   output/{mod.rs, csv_writer.rs}
   storage/{mod.rs, memory_store.rs}
 ```
 
 Three files are not listed in BR §7:
 
-- `input/csv_parse.rs` holds the parsing loop that both readers share (BR §7: "Both readers use
-  shared CSV parsing code"). Step 7 describes it.
+- `input/csv_parse.rs` holds the CSV parsing loop, apart from the reader type (BR §7: "shared
+  CSV parsing code"). Step 7 describes it.
 - `input/errors.rs` holds `RowError`, the errors of the input module. Step 5 describes it.
 - `errors.rs` holds the errors of the reader and writer ports and of the pipeline. Step 6
   describes it.
@@ -238,7 +238,6 @@ Commit point: "Add transaction, account and error types".
 ```rust
 pub trait TxStore {
     /// Stores a new deposit. Fails if the ID is already stored.
-    /// A store may decide not to keep the deposit; that still returns Ok.
     fn insert(&mut self, tx: TxId, deposit: StoredDeposit) -> Result<(), DuplicateTx>;
 
     fn get_mut(&mut self, tx: TxId) -> Option<&mut StoredDeposit>;
@@ -248,35 +247,22 @@ pub trait TxStore {
 `DuplicateTx` is a small error struct in this file. The engine maps it to
 `TxError::DuplicateTx`.
 
-The doc comment on `insert` matters. It is the only place that tells the engine a store may
-filter deposits. The engine must not rely on `get_mut` finding a deposit it inserted.
-
 ### storage/memory_store.rs
 
-The struct from BR §6:
+The struct from BR §6, without the filter. It keeps every deposit:
 
 ```rust
 #[derive(Default)]
 pub struct MemoryStore {
-    kept_tx_ids: Option<HashSet<TxId>>,      // None: keep every deposit
-    deposits: HashMap<TxId, StoredDeposit>,  // Some(ids): keep only these
-}
-
-impl MemoryStore {
-    pub fn only(kept_tx_ids: HashSet<TxId>) -> Self { ... }
+    deposits: HashMap<TxId, StoredDeposit>,
 }
 ```
 
-`insert` does three things, in this order:
-
-1. If the ID is already in `deposits`, return `DuplicateTx`.
-2. If `kept_tx_ids` is `Some` and doesn't contain the ID, return `Ok` without storing.
-3. Otherwise store the deposit.
+`insert` returns `DuplicateTx` if the ID is already in `deposits`, and otherwise stores the
+deposit.
 
 ### Tests (BR §12)
 
-- Without a filter, every inserted deposit can be fetched.
-- With `only({1})`, deposit 1 is kept and deposit 2 is not.
 - A second insert with the same ID returns `DuplicateTx`, and the first deposit's state is
   unchanged.
 
@@ -512,7 +498,7 @@ Two error types stay elsewhere:
 
 - `TxError` stays in `domain/error.rs`, because only the domain produces it.
 - `RowError` (step 5) stays in `input/errors.rs`, because it never leaves the input module.
-  The readers turn it into `ReadError::BadRow`.
+  The reader turns it into `ReadError::BadRow`.
 
 `ReadError` deliberately has one fatal variant and one per-row variant. That split is how the
 pipeline knows whether to continue (BR §10).
@@ -521,13 +507,12 @@ Commit point: none, this step is small. Fold it into step 7.
 
 ---
 
-## Step 7: CSV readers
+## Step 7: CSV reader
 
-### input/csv_parse.rs (shared)
+### input/csv_parse.rs
 
-One iterator struct, `CsvTransactions<R>`, is used by both readers. `CsvTransactions::new(source)`
-builds the `csv` reader the same way for both (`flexible(true)`, `trim(Trim::Headers)`) and
-reads nothing. The `csv` reader reads the header row itself on the first `read_record` and
+One iterator struct, `CsvTransactions<R>`, does the parsing. `CsvTransactions::new(source)`
+builds the `csv` reader (`flexible(true)`, `trim(Trim::Headers)`) and reads nothing. The `csv` reader reads the header row itself on the first `read_record` and
 caches it. The header is not validated: a wrong header name, or a header that isn't valid
 UTF-8, makes every row a `BadRow`. An I/O error while reading the header comes out of
 `read_record` as `ReadError::Io`. The iterator yields `Result<Transaction, ReadError>` items:
@@ -561,32 +546,9 @@ pub struct GenericCsvStreamReader<R: Read> { source: R }
 Its `transactions` returns `CsvTransactions::new(self.source)`. It reads once and
 never seeks.
 
-### input/csv_file_optimized_reader.rs
-
-```rust
-pub struct FileOptimizedCsvReader { transactions_file: File }
-
-impl FileOptimizedCsvReader {
-    pub fn open(path: impl AsRef<Path>) -> io::Result<Self>;
-    pub fn fetch_disputed_ids(&self) -> Result<HashSet<TxId>, ReadError>;
-}
-```
-
-- `open` opens the file once and refuses anything that isn't a regular file (a pipe, FIFO
-  or `/dev/stdin` fed by a pipe) with an `InvalidInput` error, because such a source can't be
-  read twice. Opening the path twice would also break `/dev/stdin` redirected from a file,
-  since both opens share one file offset on macOS.
-- `fetch_disputed_ids` reads the file, runs the same parser, and collects the `tx` of every
-  `Dispute`. It skips bad rows silently (BR §6) but returns `Io` errors. At the end it rewinds
-  the file to the start for the second pass.
-- Resolves and chargebacks don't need collecting. They only act on a deposit that was
-  disputed first, and that deposit's ID is already in the set.
-- `transactions` returns `CsvTransactions::new(self.transactions_file)`, like the stream
-  reader. This second pass is the one whose bad rows get logged.
-
 ### Tests
 
-These use in-memory input (`&[u8]`) for the stream reader, and `tempfile` for the file reader.
+These use in-memory input (`&[u8]`).
 
 - Rows with spaces around every field, and around the header names, parse (BR §1).
 - `dispute,1,1` (no trailing comma) and `dispute,1,1,` both parse.
@@ -594,11 +556,9 @@ These use in-memory input (`&[u8]`) for the stream reader, and `tempfile` for th
 - `deposit,1,7,10,25` under a four-column header gives `BadRow`.
 - An unknown type gives `BadRow`, and the rows after it still come through.
 - The `BadRow` line number points at the bad row.
-- `fetch_disputed_ids` on a file with disputes on tx 3 and tx 7 returns `{3, 7}`, and ignores a bad
-  row in between.
 - A header-only file yields no transactions.
 
-Commit point: "Add CSV readers".
+Commit point: "Add CSV reader".
 
 ---
 
@@ -689,12 +649,7 @@ Commit point: "Add pipeline".
 #[derive(Parser)]
 struct CliArgs {
     transactions_path: PathBuf,
-    #[arg(long, value_enum, default_value_t = ProcessingMode::Basic)]
-    mode: ProcessingMode,
 }
-
-#[derive(Clone, Copy, ValueEnum)]
-enum ProcessingMode { Basic, TwoPass }   // clap spells it `two-pass`
 ```
 
 `main` returns `anyhow::Result<()>`:
@@ -704,15 +659,9 @@ enum ProcessingMode { Basic, TwoPass }   // clap spells it `two-pass`
    at the end. Logs carry no colour codes, even on a terminal.
 2. Parse the arguments.
 3. Build the writer: `CsvAccountsWriter::new(io::stdout().lock())`.
-4. Build the reader and store for the mode, then run the pipeline:
-   - `basic`: `File::open(transactions_path)` with `.with_context(|| format!("cannot open {}", ...))`,
-     then `GenericCsvStreamReader` and `MemoryStore::default()`.
-   - `two-pass`: `FileOptimizedCsvReader::open(transactions_path)` with the same "cannot open"
-     context, then `MemoryStore::only(reader.fetch_disputed_ids()?)`, again with context.
-
-The two branches have different reader types, so each branch builds and runs its own
-`PaymentProcessingPipeline`. Don't box the reader to share code; two short branches are
-clearer.
+4. Open the input with `File::open(transactions_path)` and
+   `.with_context(|| format!("cannot open {}", ...))`, then run the pipeline with
+   `GenericCsvStreamReader` and `MemoryStore::default()`.
 
 anyhow prints the error chain to stderr and exits with code 1 when `main` returns `Err`.
 
@@ -720,7 +669,6 @@ anyhow prints the error chain to stderr and exits with code 1 when `main` return
 
 ```sh
 cargo run -- tests/data/spec_example.csv
-cargo run -- tests/data/spec_example.csv --mode two-pass
 cargo run -- missing.csv; echo $?     # error on stderr, exit code 1
 ```
 
@@ -757,18 +705,14 @@ Comparing those rows makes `1.5` equal to `1.5000` and ignores row order (BR §1
 
 ### tests/cli.rs (assert_cmd)
 
-- For every pair in `tests/data/`, run the binary with `--mode basic` and with
-  `--mode two-pass`. Both outputs must equal the expected file. Write it as one loop over the
-  directory, so a new pair is picked up without new code.
-- Run once without `--mode`, to prove `cargo run -- file.csv` (the scorer's form) works.
+- For every pair in `tests/data/`, run the binary as `cargo run -- file.csv` (the scorer's
+  form). The output must equal the expected file. Write it as one loop over the directory, so
+  a new pair is picked up without new code.
 - On `bad_rows`: stdout parses as a valid accounts CSV, and stderr is not empty and holds no
   ANSI escape byte (`\x1b`).
 - On `header_only`: stdout is exactly the header line. The loop above can't catch a missing
   header, because an empty output parses to the same empty list of rows.
-- A missing file exits non-zero. No arguments exits non-zero. An unknown `--mode` exits
-  non-zero.
-- `--mode two-pass` on `/dev/stdin` fed by a pipe exits non-zero, and on `/dev/stdin`
-  redirected from a file gives the expected accounts (Unix only).
+- A missing file exits non-zero. No arguments exits non-zero.
 
 ### tests/embedding.rs
 
@@ -781,7 +725,7 @@ embedded.
 
 Go through the README section by section and confirm each claim against the code:
 
-- The usage commands and `--mode` values work as shown.
+- The usage command works as shown.
 - The type and function names in the Design and library sections exist and are public.
 - The test list under Testing matches tests that exist.
 - The memory figures still hold. Check them with a throwaway test that prints
@@ -846,4 +790,7 @@ These are listed in the README as possible extensions and stay unbuilt:
 - the `async` feature and `run_async`;
 - a disk-backed `TxStore`;
 - a bitmap for disputed IDs, and Roaring for duplicate detection;
-- `proptest` comparing both modes on random input, and the multi-threaded embedding test.
+- the two-pass mode (`--mode two-pass`: a first pass collects the disputed IDs, and the store
+  keeps only those deposits). It was built, then moved to the
+  `basic-and-two-pass-optimization-modes` branch;
+- `proptest` comparing the two modes on random input, and the multi-threaded embedding test.

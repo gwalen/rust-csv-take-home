@@ -1,8 +1,7 @@
 mod common;
 
-use std::fs::{self, File};
+use std::fs;
 use std::path::{Path, PathBuf};
-use std::process::{Command, Output};
 
 use assert_cmd::cargo::cargo_bin_cmd;
 
@@ -14,15 +13,8 @@ fn create_data_path(file_name: &str) -> PathBuf {
         .join(file_name)
 }
 
-fn assert_spec_example_output(output: Output) {
-    assert!(output.status.success());
-    let expected_csv = fs::read_to_string(create_data_path("spec_example.expected.csv")).unwrap();
-    let accounts = parse_accounts_csv(&String::from_utf8(output.stdout).unwrap());
-    assert_eq!(accounts, parse_accounts_csv(&expected_csv));
-}
-
 #[test]
-fn every_sample_file_gives_its_expected_accounts_in_both_modes() {
+fn every_sample_file_gives_its_expected_accounts() {
     let mut checked_sample_count = 0;
     for dir_entry in fs::read_dir(create_data_path("")).unwrap() {
         let input_path = dir_entry.unwrap().path();
@@ -32,36 +24,14 @@ fn every_sample_file_gives_its_expected_accounts_in_both_modes() {
         }
         let expected_csv = fs::read_to_string(input_path.with_extension("expected.csv")).unwrap();
         let expected_accounts = parse_accounts_csv(&expected_csv);
-        for mode in ["basic", "two-pass"] {
-            let output = cargo_bin_cmd!()
-                .arg(&input_path)
-                .args(["--mode", mode])
-                .output()
-                .unwrap();
+        let output = cargo_bin_cmd!().arg(&input_path).output().unwrap();
 
-            assert!(
-                output.status.success(),
-                "{input_file_name} in {mode} mode failed"
-            );
-            let accounts = parse_accounts_csv(&String::from_utf8(output.stdout).unwrap());
-            assert_eq!(
-                accounts, expected_accounts,
-                "{input_file_name} in {mode} mode"
-            );
-        }
+        assert!(output.status.success(), "{input_file_name} failed");
+        let accounts = parse_accounts_csv(&String::from_utf8(output.stdout).unwrap());
+        assert_eq!(accounts, expected_accounts, "{input_file_name}");
         checked_sample_count += 1;
     }
     assert!(checked_sample_count > 0, "no sample files found");
-}
-
-#[test]
-fn default_mode_runs_without_the_mode_flag() {
-    let output = cargo_bin_cmd!()
-        .arg(create_data_path("spec_example.csv"))
-        .output()
-        .unwrap();
-
-    assert_spec_example_output(output);
 }
 
 #[test]
@@ -94,47 +64,13 @@ fn bad_rows_are_logged_to_stderr_and_stdout_holds_only_the_csv() {
 
 #[test]
 fn missing_file_exits_with_an_error() {
-    for mode in ["basic", "two-pass"] {
-        cargo_bin_cmd!()
-            .arg(create_data_path("missing.csv"))
-            .args(["--mode", mode])
-            .assert()
-            .failure();
-    }
-}
-
-#[cfg(unix)]
-#[test]
-fn two_pass_mode_on_a_pipe_exits_with_an_error() {
-    let spec_example_csv = fs::read(create_data_path("spec_example.csv")).unwrap();
-
     cargo_bin_cmd!()
-        .args(["/dev/stdin", "--mode", "two-pass"])
-        .write_stdin(spec_example_csv)
+        .arg(create_data_path("missing.csv"))
         .assert()
         .failure();
 }
 
-#[cfg(unix)]
 #[test]
-fn two_pass_mode_reads_stdin_redirected_from_a_file() {
-    let spec_example_file = File::open(create_data_path("spec_example.csv")).unwrap();
-
-    let output = Command::new(env!("CARGO_BIN_EXE_rust-csv-task"))
-        .args(["/dev/stdin", "--mode", "two-pass"])
-        .stdin(spec_example_file)
-        .output()
-        .unwrap();
-
-    assert_spec_example_output(output);
-}
-
-#[test]
-fn wrong_arguments_exit_with_an_error() {
+fn no_arguments_exit_with_an_error() {
     cargo_bin_cmd!().assert().failure();
-    cargo_bin_cmd!()
-        .arg(create_data_path("spec_example.csv"))
-        .args(["--mode", "fast"])
-        .assert()
-        .failure();
 }
