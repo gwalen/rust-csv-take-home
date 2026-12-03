@@ -1,0 +1,2584 @@
+ ▐▛███▛█   Claude Code v2.1.335
+▝▜██████▀  Opus 5.5 · Claude Pro
+ ▝▝   ▝▝   ~/.herdr/worktrees/rust-csv-task/impl-plan-v0
+
+
+❯ /gw-task-manager Implement the plan in @docs/impl_plan.md                     
+  ⎿  Read docs/impl_plan.md (795 lines)
+
+  Ran 1 shell command (ctrl+o to expand)
+
+⏺ Working tree is clean. Starting step 1: implementation with gw-tech-lead.
+
+⏺ gw-tech-lead(Implement payments engine plan)
+  ⎿  Backgrounded agent (↓ to manage · ctrl+o to expand)
+
+⏺ The working tree was clean, so step 1 has started. gw-tech-lead is now
+  building the plan in docs/impl_plan.md in the background. When it finishes,
+  I'll show you its full report and then start the Codex review.
+
+✻ Churned for 7s · done 1:12 PM
+
+› Message from gw-tech-lead
+  ## Summary
+
+  I built all 11 steps of `docs/impl_plan.md` in
+  `/Users/whale/.herdr/worktrees/rust-csv-task/impl-plan-v0`. Nothing is
+  committed. All checks pass.
+
+  ## Checks run (final state)
+  - `cargo build`: pass (`cargo build --release` passes too)
+  - `cargo test`: pass. 45 unit tests, 5 CLI tests in `tests/cli.rs`, 1
+  embedding test in `tests/embedding.rs`.
+  - `cargo clippy --all-targets -- -D warnings`: pass
+  - `cargo fmt --check`: pass. I ran `rustfmt --edition 2024` only on the files
+  I created or changed.
+  - Manual step 10 checks: both modes print the expected CSV. `missing.csv`
+  prints "cannot open …" on stderr and exits with 1. With `RUST_LOG=info`,
+  rejected transactions are logged to stderr.
+  - Memory sizes, checked with a throwaway test that I then deleted: `Account`
+  36, `(ClientId, Account)` 40, `StoredDeposit` 20, `(TxId, StoredDeposit)` 24.
+  These match the README.
+  - The only `expect` outside tests is the allowed one in `Account::total`, with
+  the comment explaining why it can't fail.
+
+  ## Files
+  - `Cargo.toml`, `Cargo.lock`
+  - `src/lib.rs`, `src/main.rs`, `src/handler.rs`, `src/errors.rs`
+  - `src/domain/{mod,types,transaction,account,error,tx_store,engine}.rs`
+  - `src/input/{mod,csv_row,csv_parse,csv_stream_reader,csv_file_reader}.rs`
+  - `src/output/{mod,csv_writer}.rs`, `src/storage/{mod,memory_store}.rs`
+  - `tests/cli.rs`, `tests/embedding.rs`, `tests/common/mod.rs`
+  - `tests/data/`: 9 sample pairs. I worked out each expected file by hand
+  before running the binary on it.
+  - `README.md`, `docs/impl_plan.md`, `docs/brainstorm_result.md`: renames and
+  the planned README additions.
+
+  ## Where I departed from the plan
+  1. **Bug fix: `rust_decimal` features are now `["serde", "serde-str"]`.** With
+  only `serde`, `Decimal` deserializes through `deserialize_any`. The csv crate
+  then reads the amount as an `f64`, so `12345678901234.5678` loses digits and
+  the decimal-place count comes from the float, not the text. The test
+  `amount_keeps_every_digit` reproduces this: it fails without `serde-str` (I
+  checked) and passes with it. I updated the plan text to match.
+  2. **Renames required by the naming rules,** also changed in the plan, the
+  brainstorm doc and the README:
+     - `disputed_ids` → `fetch_disputed_ids`
+     - `MemoryStore.keep` → `kept_tx_ids`
+     - `Args`/`input`/`Mode` → `CliArgs`/`transactions_path`/`ProcessingMode`
+  (the CLI flags are unchanged)
+     - the parameter of `process` is now `transaction`, because `tx` already
+  means the tx ID
+     - the test helper `run` → `process_transactions`
+  3. **No separate `csv_reader()` function.** Its builder settings moved into
+  `CsvTransactions::new(source)`, which both readers call. It also reads the
+  header row.
+  4. **`handle` is an associated function, `Self::handle(&mut engine, row)`,
+  that returns `ReadError`.** The plan allowed this option.
+  5. **Smaller deviations:**
+     - `DuplicateTx` is a unit struct.
+     - I added a `DisputeAction` enum with `required_state()`, used by
+  `TxError::InvalidState`. The plan asked for a typed `action` field but didn't
+  define the type.
+     - I added `FromStr for Amount`, so embedders and tests can build amounts.
+     - `FileOptimizedCsvReader` is re-exported from the crate root.
+     - `Handler` has the bound `S: TxStore`.
+  6. **Tests:**
+     - I left out the `Amount::ZERO` constant (nothing uses it).
+     - I left out three unit tests as duplicates or trivial getter checks:
+       - `checked_add` overflow: the engine overflow tests cover it.
+       - `decimal_places`: covered by the step 5 precision tests.
+       - "a default Account is zero": replaced by an engine test of decision 1,
+  a withdrawal by a new client giving an all-zero account.
+     - I added tests for:
+       - a deposit that would overflow the total, which protects the `expect`
+  invariant;
+       - a bad row created by `RowError` reporting its line;
+       - display rounding;
+       - a dispute that creates no account.
+  7. **Unit tests stay in `#[cfg(test)]` modules inside each file**, as is
+  standard in Rust and needed for crate-private items. The integration tests
+  follow the plan's layout in `tests/`.
+
+  ## Not done
+  - No commits.
+  - The deferred items from the plan.
+
+  ## Open questions
+  1. The README links to `[Known limitations](#known-limitations)`, but that
+  section doesn't exist. The plan's "Deferred" note also says the README lists
+  possible extensions, and it doesn't. The brainstorm doc (§9, §11) has the
+  content marked for the README. Should I write these sections?
+  2. Logs on stderr include ANSI colour codes even when stderr is redirected to
+  a file (tracing-subscriber's default). I left it as is. Should I add
+  `.with_ansi(io::stderr().is_terminal())`?
+
+  ## Skill checklists
+  - **DDD:**
+    - The engine is the aggregate root over the accounts and stored deposits.
+    - The `Account` setters are `pub(crate)`, as the plan says. This bends the
+  rule against plain setters; an intention-revealing API would be the
+  alternative.
+    - The dispute state rule lives in `DisputeAction::required_state`.
+    - CSV, csv-crate and file details stay in `input/` and `output/`, with the
+  translation to `ReadError` in `csv_parse.rs`.
+  - **Clean code:**
+    - Every rejection path checks first and writes state last.
+    - Comments are short.
+    - A script check confirmed the blank-line rule around multi-line `let`s.
+  - **Pragmatic programmer:**
+    - The 4-decimal-place precision is defined once, as
+  `Amount::MAX_DECIMAL_PLACES`, and used by both output formatting and input
+  validation.
+    - The CLI test loops over `tests/data`, so a new sample pair is picked up
+  without new code.
+
+  No checklist item fails, apart from the setter trade-off above.
+
+⏺ Step 1: implementation report from gw-tech-lead
+
+  Summary
+
+  All 11 steps of docs/impl_plan.md are built. Nothing is committed. All checks
+  pass.
+
+  Checks run (final state)
+
+  - cargo build: pass (cargo build --release passes too)
+  - cargo test: pass. 45 unit tests, 5 CLI tests in tests/cli.rs, 1 embedding
+    test in tests/embedding.rs.
+  - cargo clippy --all-targets -- -D warnings: pass
+  - cargo fmt --check: pass. It ran rustfmt --edition 2024 only on the files it
+    created or changed.
+  - Manual step 10 checks: both modes print the expected CSV. missing.csv prints
+    "cannot open …" on stderr and exits with 1. With RUST_LOG=info, rejected
+    transactions are logged to stderr.
+  - Memory sizes, checked with a throwaway test that was then deleted: Account
+    36, (ClientId, Account) 40, StoredDeposit 20, (TxId, StoredDeposit) 24.
+    These match the README.
+  - The only expect outside tests is the allowed one in Account::total, with a
+    comment explaining why it can't fail.
+
+  Files
+
+  - Cargo.toml, Cargo.lock
+  - src/lib.rs, src/main.rs, src/handler.rs, src/errors.rs
+  - src/domain/{mod,types,transaction,account,error,tx_store,engine}.rs
+  - src/input/{mod,csv_row,csv_parse,csv_stream_reader,csv_file_reader}.rs
+  - src/output/{mod,csv_writer}.rs, src/storage/{mod,memory_store}.rs
+  - tests/cli.rs, tests/embedding.rs, tests/common/mod.rs
+  - tests/data/: 9 sample pairs. Each expected file was worked out by hand
+    before the binary was run on it.
+  - README.md, docs/impl_plan.md, docs/brainstorm_result.md: the renames below
+    and the planned README additions.
+
+  Where it departed from the plan
+
+  1. Bug fix: rust_decimal now has the features ["serde", "serde-str"]. With
+     only serde, the csv crate reads the amount as an f64. So
+     12345678901234.5678 loses digits, and the decimal-place count comes from
+     the float, not from the text. The test amount_keeps_every_digit reproduces
+     this: it fails without serde-str and passes with it. The plan text was
+     updated to match.
+  2. Renames required by the naming rules. These were also made in the plan, the
+     brainstorm doc and the README:
+     - disputed_ids → fetch_disputed_ids
+     - MemoryStore.keep → kept_tx_ids
+     - Args/input/Mode → CliArgs/transactions_path/ProcessingMode (the CLI flags
+       are unchanged)
+     - the parameter of process is now transaction, because tx already means the
+       tx ID
+     - the test helper run → process_transactions
+  3. There is no separate csv_reader() function. Its builder settings moved into
+     CsvTransactions::new(source), which both readers call. That constructor
+     also reads the header row.
+  4. handle is an associated function, Self::handle(&mut engine, row), and it 
+     returns ReadError. The plan allowed this option.
+  5. Smaller changes:
+     - DuplicateTx is a unit struct.
+     - A DisputeAction enum with required_state() was added and is used by
+       TxError::InvalidState. The plan asked for a typed action field but didn't
+       define the type.
+     - FromStr for Amount was added, so embedders and tests can build amounts.
+     - FileOptimizedCsvReader is re-exported from the crate root.
+     - Handler has the bound S: TxStore.
+  6. Tests:
+     - The Amount::ZERO constant was left out, because nothing uses it.
+     - Three unit tests from the plan were left out as duplicates or trivial
+       getter checks:
+       - checked_add overflow: the engine overflow tests cover it.
+       - decimal_places: the step 5 precision tests cover it.
+       - "a default Account is zero": replaced by an engine test of decision 1,
+         where a withdrawal by a new client gives an all-zero account.
+     - Tests were added for:
+       - a deposit that would overflow the total, which protects the expect
+         invariant;
+       - a bad row caused by a RowError reporting its line;
+       - display rounding;
+       - a dispute that creates no account.
+  7. Unit tests sit in #[cfg(test)] modules inside each file. That is standard
+     in Rust and needed to reach crate-private items. The integration tests
+     follow the plan's layout in tests/.
+
+  Not done
+
+  - No commits.
+  - The items the plan defers.
+
+  Open questions
+
+  1. The README links to [Known limitations](#known-limitations), but that
+     section doesn't exist. The plan's "Deferred" note says the README lists
+     possible extensions, and it doesn't. Brainstorm §9 and §11 hold the content
+     meant for the README. Should those sections be written?
+  2. Logs on stderr include ANSI colour codes even when stderr is redirected to
+     a file. This is tracing-subscriber's default, and it was left as is. Should
+     .with_ansi(io::stderr().is_terminal()) be added?
+
+  Skill checklists
+
+  - DDD:
+    - The engine is the aggregate root over the accounts and stored deposits.
+    - The Account setters are pub(crate), as the plan says. This bends the rule
+      against plain setters; the alternative is an API whose methods name the
+      operation.
+    - The dispute state rule lives in DisputeAction::required_state.
+    - CSV, csv-crate and file details stay in input/ and output/. The
+      translation to ReadError is in csv_parse.rs.
+  - Clean code:
+    - Every path that can reject a transaction checks first and writes state
+      last.
+    - Comments are short.
+    - A script check confirmed the blank-line rule around multi-line lets.
+  - Pragmatic programmer:
+    - The 4-decimal-place limit is defined once, as Amount::MAX_DECIMAL_PLACES.
+      Both output formatting and input validation use it.
+    - The CLI test loops over tests/data, so a new sample pair is picked up
+      without new code.
+
+  No checklist item fails, apart from the setter trade-off above.
+
+  ---
+
+  Starting step 2: the Codex review.
+
+  Ran 1 shell command (ctrl+o to expand)
+
+⏺ Skill(gw-herdr-reviewer)
+  ⎿  Loaded skill · 5 tools allowed
+  ⎿  Found 13 new diagnostic issues in 5 files (ctrl+o to expand)
+
+⏺ Agent "Implement payments engine plan" finished · 11m 9s
+
+  Ran 2 shell commands (ctrl+o to expand)
+
+⏺ The Codex reviewer review-codex-wv-p3 is running in the review-codex tab,
+  which you can switch to. I'll summarize its findings when it finishes.
+
+✻ Worked for 11m 48s · done 1:24 PM
+
+⏺ Background command "Send the review instructions to the Codex reviewer"
+  completed (exit code 0)
+
+  Read 1 file (ctrl+o to expand)
+
+⏺ Step 2: Codex review findings
+
+  #: C1
+  Severity: Critical
+  File:line: src/domain/types.rs:24
+  Finding: Decimal::checked_add/checked_sub can round the result and still
+    report success. Deposit Decimal::MAX, then deposit 0.4 twice and dispute
+    both. available stays at MAX, held reaches 0.8, and Account::total()
+    panics while the CSV is written.
+  Suggested fix: Use exact checked arithmetic, and check that the new total
+    fits before writing any balance change.
+  ────────────────────────────────────────
+  #: C2
+  Severity: Major
+  File:line: src/output/csv_writer.rs:29
+  Finding: A header-only input prints nothing to stdout, because the header is
+    only written with the first account row.
+  Suggested fix: Write the header explicitly and turn off automatic headers.
+    Add a CLI test for header-only input.
+  ────────────────────────────────────────
+  #: C3
+  Severity: Major
+  File:line: src/input/csv_row.rs:24
+  Finding: dispute,1,1,abc fails to deserialize, but the plan says the amount
+    on a dispute row is ignored.
+  Suggested fix: Read the amount as text, and parse it only for deposits and
+    withdrawals.
+  ────────────────────────────────────────
+  #: C4
+  Severity: Major
+  File:line: src/input/csv_row.rs:76
+  Finding: The precision check runs after Decimal parsing, and parsing can
+    round. 79228162514264337593543950335.00001 rounds to Decimal::MAX and
+    passes.
+  Suggested fix: Strip trailing zeros from the original text and check its
+    precision there, then parse with Decimal::from_str_exact.
+  ────────────────────────────────────────
+  #: C5
+  Severity: Major
+  File:line: src/input/csv_parse.rs:35
+  Finding: With a four-column header, deposit,1,7,10,25 credits 10 without any
+    warning: fields past the header are dropped.
+  Suggested fix: Reject rows with more fields than the header, but still allow
+    a missing trailing amount.
+  ────────────────────────────────────────
+  #: C6
+  Severity: Major
+  File:line: src/domain/engine.rs:67
+  Finding: A library caller or a custom reader can send a withdrawal of -1,
+    which adds 1 to the account.
+  Suggested fix: Enforce positive, ≤4-place amounts at the engine boundary, or
+    use a validated amount type.
+  ────────────────────────────────────────
+  #: C7
+  Severity: Major
+  File:line: src/input/csv_parse.rs:20
+  Finding: In csv 1.4, Trim::All rebuilds the record buffers on every row, so
+    the plan's goal of no allocation per row isn't met.
+  Suggested fix: Trim the headers once, and trim the field slices during
+    parsing.
+  ────────────────────────────────────────
+  #: C8
+  Severity: Minor
+  File:line: README.md:124
+  Finding: The "Known limitations" link has no target section.
+  Suggested fix: Add the section, including the duplicate-ID cases that the
+    stores miss. (Logged as reported only.)
+
+  Starting step 3: gw-tech-lead fixes C1–C7.
+
+⏺ gw-tech-lead(Fix Codex review findings)
+  ⎿  Backgrounded agent (↓ to manage · ctrl+o to expand)
+
+⏺ gw-tech-lead is now fixing C1–C7, the Critical and Major findings from the
+  Codex review. C8 is Minor, so I've logged it as reported only. When the fixes
+  are done, I'll start the Cursor review.
+
+✻ Sautéed for 21s · done 1:27 PM
+
+› Message from gw-tech-lead
+  All 7 findings were correct, and I fixed all 7. Nothing is committed. Tests,
+  clippy and fmt are all green.
+
+  ## Findings
+
+  1. **Critical, rounding in `Decimal::checked_add`: fixed.** I reproduced it
+  first: `Decimal::MAX + 0.4` returns `Some(MAX)`, and so does `MAX - 0.4`.
+     - `Amount::checked_add` and `Amount::checked_sub` in `src/domain/types.rs`
+  are now exact. They add the `i128` mantissas at a common scale, drop trailing
+  zeros, and convert back with `Decimal::try_from_i128_with_scale`. If the exact
+  result can't be stored, they return `None`.
+     - Every engine method (deposit, withdrawal, dispute, resolve, chargeback)
+  now calls a private `check_total_fits` in `src/domain/engine.rs` before it
+  writes any balance. It returns `TxError::Overflow` when the total doesn't fit.
+     - The comment next to the `expect` in `Account::total` now gives this
+  simpler reason.
+     - New tests: in `types.rs`, a result that would be rounded gives `None`,
+  and an exact sum that fits only without its trailing zeros is kept. In
+  `engine.rs`, the reviewer's scenario: both 0.4 deposits are rejected and not
+  stored, the disputes are ignored, and `total()` works.
+
+  2. **Major, header-only input printed nothing: fixed.** In
+  `src/output/csv_writer.rs`, automatic headers are off (`has_headers(false)`)
+  and `write` writes the header from a constant.
+     - New sample pair: `tests/data/header_only.csv` and
+  `header_only.expected.csv`.
+     - New CLI test `header_only_input_prints_only_the_header` checks stdout
+  exactly. The existing sample loop can't catch this bug, because empty output
+  parses to the same empty list of rows.
+
+  3. **Major, `dispute,1,1,abc` was a bad row: fixed.** `CsvRow<'a>` in
+  `src/input/csv_row.rs` now holds untrimmed `&str` fields borrowed from the
+  record. The amount is parsed only for deposits and withdrawals. Stream-reader
+  test: `amount_on_a_dispute_row_is_ignored_even_when_not_a_number`.
+
+  4. **Major, precision checked after rounding: fixed.** `Amount::from_str`
+  drops trailing fractional zeros from the text, then calls
+  `Decimal::from_str_exact`, which fails instead of rounding.
+  `79228162514264337593543950335.00001` is now rejected as unparsable, and `1.`
+  followed by 30 zeros is still accepted as 1. Both have tests in `types.rs`.
+     - I did not add a separate text-level precision check. The 4-place rule is
+  checked once, in `TxAmount::new`, on the exact value. The only cost: text too
+  long for `Decimal` is reported as "not an exact decimal number" rather than
+  "more than 4 decimal places". It is rejected either way.
+
+  5. **Major, extra fields were silently ignored: fixed.**
+  `CsvTransactions::parse_record` in `src/input/csv_parse.rs` rejects a record
+  with more fields than the header (`RowError::ExtraFields`). A missing trailing
+  amount is still allowed.
+     - Unit test: `row_with_more_fields_than_the_header_is_a_bad_row`.
+     - I added `deposit,1,12,10,25` to `tests/data/bad_rows.csv`. The expected
+  output stays 12.5; before the fix it would have been 22.5.
+
+  6. **Major, a negative withdrawal from a library caller credited the account:
+  fixed with a validated type.** The new value object `TxAmount` in
+  `src/domain/types.rs` can only be built through `TxAmount::new` (positive, at
+  most 4 decimal places) or `FromStr`. Its error type is `TxAmountError` in
+  `src/domain/error.rs`.
+     - `Transaction::Deposit` and `Transaction::Withdrawal` now carry a
+  `TxAmount`, so a custom reader can't build a transaction with -1.
+     - `process` turns it into an `Amount` with `Amount::from`. The engine
+  doesn't check the rules again.
+     - The amount checks that were in `csv_row` are gone. `RowError` now wraps
+  the type's error as `InvalidAmount(TxAmountError)`. Tests for the rules are in
+  `types.rs`.
+
+  7. **Major, `Trim::All` allocated a new record per row: fixed.** I confirmed
+  it in the csv 1.4.0 source: `ByteRecord::trim` builds a new record each time.
+  The reader no longer trims; the header is trimmed once in
+  `CsvTransactions::new`, and each field is trimmed as a borrowed slice during
+  conversion.
+     - The existing whitespace tests still pass, and they cover spaces in the
+  header and in fields.
+
+  ## Side effects of the fixes
+  - **Dead code removed:** the `TxType` enum (the type text is matched straight
+  into `Transaction`), and the `Deserialize` derives on `ClientId`, `TxId` and
+  `Amount`.
+  - **`serde-str` feature kept:** only the integration-test helper in
+  `tests/common/mod.rs` still needs it.
+  - **New bad-row reasons:** `RowError` gained `ExtraFields`, `UnknownType`,
+  `InvalidClient` and `InvalidTx`.
+  - **Stricter amounts:** text such as `1e3`, which `Decimal::from_str`
+  accepted, is now a bad row.
+
+  ## Docs updated
+  - **`docs/impl_plan.md`:**
+    - step 1: types, exact arithmetic, `TxAmount`, why `serde-str` stays, tests;
+    - step 2: the reason the `expect` can't fire;
+    - step 4: the total check on every change, and the new test;
+    - step 5: text-field `CsvRow`, `RowError`, tests;
+    - step 7: no `Trim`, the extra-fields check, tests;
+    - step 8: the explicit header;
+    - step 11: `header_only` sample and its test, the `bad_rows` row;
+    - decision 2.
+  - **`README.md`:** header always printed, exact amounts and `TxAmount`, rows
+  with extra fields count as bad rows, a non-numeric amount on a dispute is
+  ignored, and the Testing list.
+
+  ## Checks run
+  - `cargo test`: 53 unit tests passed; `tests/cli.rs` 6 passed;
+  `tests/embedding.rs` 1 passed; no failures.
+  - `cargo clippy --all-targets -- -D warnings`: clean.
+  - `cargo fmt --check`: clean. I ran `rustfmt --edition 2024` only on the files
+  I touched.
+  - By hand, I ran the binary on a header-only file (prints just the header) and
+  on `bad_rows.csv` (prints `1,12.5,0,12.5,false`, and the stderr log shows the
+  "row has more fields than the header" warning).
+
+  ## Skill checklists
+  - **DDD:** passes. `TxAmount` is an immutable value object validated when it
+  is built. The engine stays the only code that changes an `Account`.
+    - One point to note: the "total fits" check is in the engine
+  (`check_total_fits`), not on `Account`. A deposit has to run the check before
+  it inserts into the store, and only then write the balance.
+  - **Clean code:** passes. Each amount rule has one owner (`TxAmount::new`),
+  each bug has a regression test, and the checks were run.
+  - **Pragmatic Programmer:** passes. Each bug was reproduced before fixing (the
+  rounding probe, the csv source), and the docs match the code.
+
+  ## Files changed
+  - `src/domain/types.rs`
+  - `src/domain/error.rs`
+  - `src/domain/transaction.rs`
+  - `src/domain/engine.rs`
+  - `src/domain/account.rs`
+  - `src/input/csv_row.rs`
+  - `src/input/csv_parse.rs`
+  - `src/input/csv_stream_reader.rs`
+  - `src/output/csv_writer.rs`
+  - `tests/cli.rs`
+  - `tests/data/bad_rows.csv`
+  - `tests/data/header_only.csv`
+  - `tests/data/header_only.expected.csv`
+  - `docs/impl_plan.md`
+  - `README.md`
+
+  All paths are under
+  `/Users/whale/.herdr/worktrees/rust-csv-task/impl-plan-v0/`.
+
+⏺ Step 3: Codex fixes
+
+  gw-tech-lead fixed all seven findings and rejected none. Tests pass: 53 unit
+  tests, 6 CLI tests and 1 embedding test. clippy and fmt are clean.
+  - C1: checked_add and checked_sub now do exact i128 arithmetic and return None
+    when the result would be rounded. Every engine method now checks that the
+    new total fits before it writes anything.
+  - C2: the CSV header is always written. There is a new header_only sample and
+    a CLI test that checks stdout exactly.
+  - C3, C4: amounts are now parsed from the original text with from_str_exact,
+    and only for deposits and withdrawals.
+  - C5: a row with more fields than the header is now a bad row. A bad_rows
+    sample row covers it.
+  - C6: there is a new validated TxAmount type, which only accepts positive
+    amounts with at most 4 decimal places. Transaction::Deposit and
+    Transaction::Withdrawal carry it.
+  - C7: the CSV reader no longer trims. The header is trimmed once, and each
+    field is trimmed as a borrowed slice.
+  - Side effects: amounts such as 1e3 are now rejected as bad rows. Text too
+    long for Decimal is reported as "not an exact decimal", not as "too
+    precise".
+
+  Starting step 4: the Cursor review.
+
+  Ran 1 shell command (ctrl+o to expand)
+
+⏺ Skill(gw-herdr-reviewer)
+  ⎿  Loaded skill · 5 tools allowed
+  ⎿  Found 14 new diagnostic issues in 5 files (ctrl+o to expand)
+
+⏺ Agent "Fix Codex review findings" finished · 7m 53s
+
+  Ran 3 shell commands (ctrl+o to expand)
+
+⏺ The Cursor reviewer review-cursor-wv-p4 is running in the review-cursor tab,
+  which you can switch to. I'll summarize its findings when it finishes. The
+  crate builds cleanly after the Codex fixes, so the compile errors shown in the
+  diagnostics were out of date.
+✻ Cooked for 8m 33s · done 1:35 PM
+
+※ recap: I'm building the payments engine from the implementation plan, then running three review-and-fix rounds. The build and the Codex round (7 fixes) are finished, and the Cursor review is running in its tab; next, gw-tech-lead fixes its Critical, High and Major findings. (turn off recaps in /config)
+
+⏺ Background command "Send the review instructions to the Cursor reviewer"
+  completed (exit code 0)
+
+  Read 1 file, ran 1 shell command (ctrl+o to expand)
+
+⏺ Cursor's review raised four findings, and the one I doubt is U1, the claimed
+  20/24-byte struct sizes; I'm sending it to gw-tech-lead for verification and
+  starting the fix round for U1 next. · summary
+
+⏺ gw-tech-lead(Fix Cursor review findings)
+  ⎿  Backgrounded agent (↓ to manage · ctrl+o to expand)
+
+⏺ gw-tech-lead is now checking U1 and will fix it or reject it. U2 to U4 are
+  Minor, so I've logged them as reported only. When it's done, I'll start the
+  Claude review.
+
+✻ Sautéed for 19s · done 1:51 PM
+
+› Message from gw-tech-lead
+  I didn't fix finding 1 because it's wrong: `StoredDeposit` is already 20 bytes
+  and `(TxId, StoredDeposit)` is already 24, as the plan and README require. I
+  changed no code.
+
+  **Measurement.** I measured the real crate types once with a throwaway crate
+  in the scratchpad,
+  `/private/tmp/claude-501/s/861644045601/scratchpad/size_probe`. It uses
+  `size_of`, `align_of` and `offset_of!` against
+  `rust_csv_task::domain::transaction::StoredDeposit`. Output:
+  ```
+  StoredDeposit size=20 align=4
+  offsets client=16 amount=0 state=18
+  (TxId, StoredDeposit) size=24
+  ```
+  The struct has no `#[repr(C)]`, so rustc already reorders the fields. It puts
+  `amount` at offset 0, `client` at 16 and `state` at 18, so `client` and
+  `state` share the tail. The reviewer's 24/28 figures assume the fields stay in
+  the order they are written. Moving `amount` first in the source would not
+  change the layout, so I kept the declaration order. No size assertion was
+  added to the crate.
+
+  **Docs.** They already match the measurement, so I left them alone:
+  - `/Users/whale/.herdr/worktrees/rust-csv-task/impl-plan-v0/docs/impl_plan.md`
+  line 181 says a stored deposit is 20 bytes.
+  - `/Users/whale/.herdr/worktrees/rust-csv-task/impl-plan-v0/README.md` line
+  163 says each entry is 24 bytes; that is the `(TxId, StoredDeposit)` pair.
+
+  **Tests and checks** (`cargo test`, as the README says), all passing:
+  - Unit tests in `src/lib.rs`: 53 passed, 0 failed.
+  - Unit tests in `src/main.rs`: 0 tests.
+  - `tests/cli.rs`: 6 passed, 0 failed.
+  - `tests/embedding.rs`: 1 passed, 0 failed.
+  - Doc-tests: 0 tests.
+  - `cargo clippy --all-targets -- -D warnings` and `cargo fmt --check` both
+  pass.
+
+  **Skill checklists** (DDD, clean code, pragmatic programmer): nothing fails. I
+  changed no code, I checked the claim against real measurements before acting
+  on it, and the plan and README agree with the measured sizes.
+
+⏺ Step 5: Cursor fixes
+
+  gw-tech-lead rejected U1 and changed no code. It measured the real types:
+  StoredDeposit is 20 bytes, with amount at offset 0, client at 16 and state at
+  18, and (TxId, StoredDeposit) is 24. Rust already reorders the fields, so the
+  README's figures are correct. All tests, clippy and fmt pass.
+
+  Starting step 6: the Claude review, with U1 passed along as rejected.
+
+  Ran 1 shell command (ctrl+o to expand)
+
+⏺ Skill(gw-herdr-reviewer)
+  ⎿  Loaded skill · 5 tools allowed
+
+⏺ Agent "Fix Cursor review findings" finished · 4m 58s
+
+  Ran 2 shell commands (ctrl+o to expand)
+
+⏺ The Claude reviewer review-claude-wv-p5 is running in the review-claude tab,
+  which you can switch to. I'll summarize its findings when it finishes.
+
+✻ Sautéed for 5m 35s · done 1:56 PM
+
+※ recap: We're building the payments engine from the implementation plan; it's built and tests pass, and Codex's and Cursor's review rounds are finished. The Claude review is running in the review-claude tab, and I'll have its findings fixed when it finishes. (turn off recaps in /config)
+
+⏺ Background command "Send the review instructions to the Claude reviewer"
+  completed (exit code 0)
+
+  Read 1 file (ctrl+o to expand)
+
+⏺ Review found two major bugs: two-pass mode on a pipe or FIFO silently outputs
+  only the header, and from_str_exact accepts underscores like 1_000. Three
+  minor issues (a missing Known limitations section, a missing zero-account
+  test, and a sample test that panics on .DS_Store) are listed too. I'm having
+  gw-tech-lead fix the two major ones next. · summary
+
+⏺ gw-tech-lead(Fix Claude review findings)
+  ⎿  Backgrounded agent (↓ to manage · ctrl+o to expand)
+
+⏺ gw-tech-lead is now fixing L1 and L2. L3 to L5 are Minor, so I've logged them
+  as reported only. Once the fixes are in, a final Claude check will look at
+  just those fixes.
+
+✻ Churned for 16s · done 2:00 PM
+
+› Message from gw-tech-lead
+  I fixed both findings. All tests pass, and clippy (`--all-targets -D
+  warnings`) and `cargo fmt --check` are clean. Nothing is committed.
+
+  **Finding 1 (two-pass mode prints empty results on a pipe): fixed, slightly
+  differently from the suggested fix.**
+  - **Why not `fs::metadata(&path)?.is_file()` as suggested:** I tested it on
+  this Mac. `rust-csv-task /dev/stdin --mode two-pass <
+  tests/data/spec_example.csv` printed only the header and exited 0. A path
+  check would let this case through, because `/dev/stdin` redirected from a file
+  reports as a regular file. The bug comes from opening the path twice: on
+  macOS both opens of `/dev/fd/N` share one file offset, so the second pass
+  starts at the end of the file.
+  - **What I did instead:** `FileOptimizedCsvReader` now opens the file once.
+    - `FileOptimizedCsvReader::new(path) -> Self` became
+  `FileOptimizedCsvReader::open(path: impl AsRef<Path>) -> io::Result<Self>`,
+  and the struct holds the `File`.
+    - `open` checks `file.metadata()?.is_file()` on the open handle. If it is
+  not a regular file, it returns `io::Error::new(ErrorKind::InvalidInput,
+  "two-pass mode needs a regular file")`.
+    - `fetch_disputed_ids` reads through `&File`, and `transactions` rewinds the
+  file before reading it again.
+    - This also removes one file open per run.
+  - `src/main.rs` calls `FileOptimizedCsvReader::open` with the same "cannot
+  open <path>" context as basic mode. `<(cat …) --mode two-pass` now prints
+  "cannot open /dev/fd/12 / Caused by: two-pass mode needs a regular file" and
+  exits 1.
+  - **New CLI tests in `tests/cli.rs`** (`#[cfg(unix)]`, because they use
+  `/dev/stdin`):
+    - `two_pass_mode_on_a_pipe_exits_with_an_error` feeds `/dev/stdin` from a
+  pipe.
+    - `two_pass_mode_reads_stdin_redirected_from_a_file` feeds `/dev/stdin` from
+  the file and checks the expected accounts. This is the case the old code got
+  wrong.
+  - Files:
+    - `/Users/whale/.herdr/worktrees/rust-csv-task/impl-plan-v0/src/input/csv_fi
+  le_reader.rs` (the unit test now uses `open(..).unwrap()`)
+    - `/Users/whale/.herdr/worktrees/rust-csv-task/impl-plan-v0/src/main.rs`
+    - `/Users/whale/.herdr/worktrees/rust-csv-task/impl-plan-v0/tests/cli.rs`
+
+  **Finding 2 (amounts with underscores are accepted): fixed.**
+  - I confirmed it first: `deposit,1,1,1_000` credited 1000.
+  - `Amount::from_str` in
+  `/Users/whale/.herdr/worktrees/rust-csv-task/impl-plan-v0/src/domain/types.rs`
+  now strips one optional `+`/`-`. If anything left is not an ASCII digit or
+  `.`, it returns `rust_decimal::Error` ("only a sign, digits and a decimal
+  point are allowed"). `TxAmount` then reports that as
+  `TxAmountError::Unparsable`. `Decimal::from_str_exact` still rejects more than
+  one `.`.
+  - New unit test
+  `tx_amount_rejects_characters_other_than_sign_digits_and_point` checks that
+  `1_000`, `1_0.5` and `1.5_` are rejected and that `+1.5` is still accepted.
+  - Added the row `deposit,1,13,1_000` to `/Users/whale/.herdr/worktrees/rust-cs
+  v-task/impl-plan-v0/tests/data/bad_rows.csv`. The expected output stays
+  `1,12.5,0,12.5,false`, worked out by hand: only tx 1 (10) and tx 10 (2.5) are
+  valid. The binary logs the new row as a bad row at line 15.
+
+  **Docs updated to match:**
+  -
+  `/Users/whale/.herdr/worktrees/rust-csv-task/impl-plan-v0/docs/impl_plan.md`:
+    - Step 1: the `Amount` `FromStr` description, plus the new test in its list.
+    - Step 5: the `InvalidAmount` description.
+    - Step 7: the reader's struct and API, `open` refusing non-regular files,
+  `transactions` rewinding.
+    - Step 10: the `main` two-pass branch.
+    - Step 11: the `bad_rows` table row and the CLI test list.
+  - `/Users/whale/.herdr/worktrees/rust-csv-task/impl-plan-v0/README.md`:
+    - The reader description.
+    - The bad-row rules (`1_000`).
+    - "This needs a regular file …", now stating that two-pass on a pipe, FIFO
+  or piped `/dev/stdin` exits with an error.
+    - The Testing section (parsing tests, new CLI tests).
+
+  **Tests run (the README gives no command; I ran `cargo test`, which covers the
+  unit and integration tests):**
+  - Unit tests in the library: 54 passed.
+  - `tests/cli.rs`: 8 passed (including the two new ones and the sample-file
+  loop in both modes, which now includes the `1_000` row).
+  - `tests/embedding.rs`: 1 passed.
+  - No failures.
+
+  **Skill checklists:** no item fails. The change stays in the input and
+  domain-value layer of one bounded context. Amount validation lives in one
+  place (`Amount::from_str`). The error is reported where the path enters, with
+  diagnostic context. Each fix has a regression test that I saw reproduce the
+  bug before fixing it. Docs and code agree.
+
+⏺ Step 7: Claude fixes
+
+  gw-tech-lead fixed both findings. Tests pass: 54 unit tests, 8 CLI tests and 1
+  embedding test. clippy and fmt are clean.
+  - L1: it found a case the suggested fix would miss: /dev/stdin redirected from
+    a file reports as a regular file but still failed. So
+    FileOptimizedCsvReader::open now opens the file once, rejects anything that
+    isn't a regular file, and rewinds before the second pass. Two new CLI tests
+    cover this.
+  - L2: Amount::from_str now accepts only a sign, digits and .. There is a new
+    unit test, and bad_rows.csv has a new 1_000 row.
+
+  Starting step 8: the final Claude check of these two fixes.
+
+  Ran 1 shell command (ctrl+o to expand)
+
+⏺ Skill(gw-herdr-reviewer)
+  ⎿  Loaded skill · 5 tools allowed
+
+⏺ Agent "Fix Claude review findings" finished · 2m 44s
+
+  Ran 2 shell commands (ctrl+o to expand)
+
+⏺ The final check is running as review-claude-wv-p6 in a new review-claude tab,
+  which you can switch to. When it finishes I'll report its findings and give
+  the full summary.
+
+✻ Sautéed for 3m 23s · done 2:03 PM
+
+⏺ Background command "Send the fix-check instructions to the Claude reviewer"
+  completed (exit code 0)
+  Read 1 file (ctrl+o to expand)
+
+⏺ Summary: payments engine implemented and reviewed in three rounds
+
+  All 11 steps of docs/impl_plan.md are built, and three reviews (Codex, Cursor,
+  Claude) found and fixed 9 problems. Nothing is committed. At the last run,
+  all 54 unit tests, 8 CLI tests and 1 embedding test passed, and clippy and fmt
+  were clean. One problem from the final check is still open (see below).
+
+  What was implemented
+
+  - Domain: amount types with exact arithmetic, accounts, deposit states, and an
+    engine that checks everything before changing any state.
+  - Input and output: CSV readers for streams and for two-pass file mode, a CSV
+    writer, and a Handler that decides what happens to each bad row.
+  - CLI and tests: the CLI with --mode basic|two-pass, 10 sample CSV pairs, CLI
+    and embedding tests, and the planned README additions.
+  - Changes from the plan:
+    - rust_decimal also needs its serde-str feature, so amounts aren't read as
+      floats.
+    - Several items were renamed to follow the naming rules, such as
+      fetch_disputed_ids, kept_tx_ids and CliArgs.
+    - A new validated TxAmount type holds the amount of deposits and
+      withdrawals.
+    - FileOptimizedCsvReader::open replaces ::new.
+
+  Findings fixed
+
+  Codex round:
+  - Critical types.rs:24: Decimal::checked_add quietly rounded the result. Large
+    balances could then make Account::total() panic. Arithmetic is now exact,
+    and every engine method checks that the total fits.
+  - Major csv_writer.rs:29: a header-only input printed nothing. The header is
+    now always written.
+  - Major csv_row.rs:24: dispute,1,1,abc was a bad row. The amount is now parsed
+    only for deposits and withdrawals.
+  - Major csv_row.rs:76: the precision check ran after rounding. Amounts are now
+    parsed exactly from the text.
+  - Major csv_parse.rs:35: fields past the header were silently dropped. Such
+    rows are now bad rows.
+  - Major engine.rs:67: a library caller could send a negative withdrawal. The
+    validated TxAmount type now prevents that.
+  - Major csv_parse.rs:20: Trim::All allocated memory on every row. Fields are
+    now trimmed as borrowed slices.
+
+  Cursor round: nothing fixed (the only Major was rejected, see below).
+
+  Claude round:
+  - Major main.rs:58 / csv_file_reader.rs: two-pass mode on a pipe printed empty
+    results and exited 0. The file is now opened once, anything that isn't a
+    regular file is rejected, and the second pass rewinds.
+  - Major types.rs:57: 1_000 was accepted as 1000. Only a sign, digits and . are
+    allowed now.
+
+  Findings left
+
+  Not fixed, from the final check:
+  - Major src/input/csv_file_reader.rs:50: the rewind fix is incomplete on
+    macOS. If /dev/stdin is redirected from a file that has already been partly
+    read, the first pass starts at the current read position but rewind() sends
+    the second pass to byte 0. The result is wrong output with exit 0. The
+    reviewer reproduced it with (read -r l; rust-csv-task /dev/stdin --mode 
+    two-pass) < file.
+    - Suggested fix: record stream_position() in open, seek back to it instead
+      of byte 0, and add a #[cfg(unix)] test.
+    - The amount fix passed the check.
+
+  Rejected by gw-tech-lead:
+  - Major transaction.rs:56 (Cursor): the claim was that StoredDeposit is padded
+    to 24 bytes. It was measured at 20 bytes, and (TxId, StoredDeposit) at 24,
+    because Rust already reorders the fields. These figures match the README.
+
+  Minor, reported only:
+  - README.md:124/129/173: the "Known limitations" link has no target. All three
+    reviewers reported this. Line 173 also says two-pass is equivalent to basic
+    mode, which is only true when tx IDs are unique.
+  - src/domain/account.rs: the test that a default Account is all zero, which
+    the plan asks for, is missing.
+  - src/domain/types.rs:18: there is no Amount::ZERO constant. gw-tech-lead left
+    it out on purpose because nothing used it.
+  - tests/cli.rs:22: the sample loop panics on any file in tests/data/ that
+    isn't a .csv, such as .DS_Store.
+
+  Questions from gw-tech-lead for you
+
+  1. Should the missing Known limitations section be written, along with the
+     list of possible extensions? The content is in brainstorm §9 and §11, and
+     that would also fix the dead link.
+  2. Logs on stderr include ANSI colour codes even when stderr is redirected to
+     a file. Should .with_ansi(io::stderr().is_terminal()) be added?
+
+  The four reviewer tabs (review-codex, review-cursor and two review-claude) are
+  still open.
+
+✻ Cogitated for 18s · done 2:04 PM
+
+※ recap: The payments engine from the plan is built and passed three review rounds; all checks passed at the last run and nothing is committed. Next, decide whether to fix the one open Major, the two-pass macOS stdin offset bug. (turn off recaps in /config)
+
+❯ Some questions about the Codex round:                                         
+  1) Critical types.rs:24: Decimal::checked_add quietly rounded the result.     
+  Large balances could then make Account::total() panic. Arithmetic is now      
+  exact, and every engine method checks that the total fits.                    
+     --> tell me more about this issue                                          
+  2)                                                                            
+     - Major csv_parse.rs:20: Trim::All allocated memory on every row. Fields   
+  are now trimmed as borrowed slices.                                           
+       tell mmore about this isseu early version and final fixed                
+  3)                                                                            
+     - Major csv_row.rs:24: dispute,1,1,abc was a bad row. The amount is now    
+  parsed only for deposits and withdrawals.                                     
+       is now dispute,1,1,abc a bad row or accepted row ?                       
+
+  Ran 4 shell commands (ctrl+o to expand)
+
+⏺ Skill(gw-explain)
+  ⎿  Loaded skill
+
+  Ran 1 shell command (ctrl+o to expand)
+
+⏺ 1. Critical: Decimal::checked_add rounds instead of failing
+
+  In short: rust_decimal's checked_add returns None only when the integer part
+  overflows. When the result has too many digits to store, it rounds the result
+  and returns Some. The old Amount relied on it, so money could be lost or
+  created without an error, and in the end the allowed expect in
+  Account::total() could panic.
+
+  Why it rounds. A Decimal is a 96-bit integer (the mantissa) divided by
+  10^scale, where the scale is 0 to 28. 96 bits hold about 28–29 digits. A
+  number with 29 integer digits has no room left for a decimal digit, so the
+  fraction is rounded away. I ran this against rust_decimal 1.43.0:
+
+  MAX            = 79228162514264337593543950335
+  MAX + 0.4      = Some(79228162514264337593543950335)        ← 0.4 lost
+  MAX - 0.4      = Some(79228162514264337593543950335)        ← 0.4 not 
+  subtracted
+  MAX + 0.8      = None                                       ← rounds up to 
+  MAX+1, overflows
+  1e27 + 0.0001  = Some(1000000000000000000000000000.0)       ← 0.0001 lost
+
+  The last line shows the balance doesn't need to be at MAX for this to happen.
+  A large enough balance loses its 4th decimal place.
+
+  Why this broke the expect. The plan's argument for Account::total() was that
+  only deposits raise the total, and a deposit checks the new total first.
+  Disputes and resolves only move money between available and held, so they keep
+  the total. With rounding, that last part is false. Here is Codex's scenario
+  on the old code:
+
+  ┌────────────┬───────────┬──────┬─────────────────────────────────────────┐
+  │    Row     │ available │ held │             What went wrong             │
+  ├────────────┼───────────┼──────┼─────────────────────────────────────────┤
+  │ deposit    │ MAX       │ 0    │                                         │
+  │ tx1 MAX    │           │      │                                         │
+  ├────────────┼───────────┼──────┼─────────────────────────────────────────┤
+  │ deposit    │           │      │ MAX+0.4 rounded to MAX: tx2 is stored   │
+  │ tx2 0.4    │ MAX       │ 0    │ as a 0.4 deposit, but nothing was       │
+  │            │           │      │ credited                                │
+  ├────────────┼───────────┼──────┼─────────────────────────────────────────┤
+  │ deposit    │ MAX       │ 0    │ same                                    │
+  │ tx3 0.4    │           │      │                                         │
+  ├────────────┼───────────┼──────┼─────────────────────────────────────────┤
+  │ dispute    │ MAX       │ 0.4  │ MAX−0.4 rounded to MAX: 0.4 moved to    │
+  │ tx2        │           │      │ held without leaving available          │
+  ├────────────┼───────────┼──────┼─────────────────────────────────────────┤
+  │ dispute    │ MAX       │ 0.8  │ same                                    │
+  │ tx3        │           │      │                                         │
+  ├────────────┼───────────┼──────┼─────────────────────────────────────────┤
+  │ write      │           │      │ total() = MAX+0.8 → None → expect       │
+  │ output     │           │      │ panics                                  │
+  └────────────┴───────────┴──────┴─────────────────────────────────────────┘
+
+  All the input was processed, then the program crashed while writing stdout, so
+  no result was printed. It takes one crafted CSV, and the plan forbids panics.
+  That is why Codex rated it Critical even though real balances never get near
+  7.9×10²⁸.
+
+  The fix has two parts.
+
+  First, Amount::checked_add and checked_sub (src/domain/types.rs:23) are now
+  exact. They bring both mantissas to the same scale as i128, add them with
+  i128::checked_add, strip trailing zeros, and convert back with
+  Decimal::try_from_i128_with_scale. That last call fails when the mantissa
+  needs more than 96 bits, so a result that can't be stored exactly becomes None
+  and is never rounded:
+
+  let sum_mantissa = self_mantissa.checked_add(other_mantissa)?;
+  create_exact_decimal(sum_mantissa, scale).map(Amount)   // None if it doesn't 
+  fit exactly
+
+  Second, every engine method (deposit, withdrawal, dispute, resolve,
+  chargeback) calls check_total_fits(new_available, new_held, tx) before it
+  writes anything. If the total wouldn't fit, the row is rejected with
+  TxError::Overflow and nothing changes.
+
+  With exact arithmetic, a dispute really does keep the total, so the extra
+  check never fails there. It is there so that each method enforces the expect's
+  invariant itself, instead of relying on an argument made elsewhere. In the
+  scenario above, tx2 and tx3 are now rejected as Overflow and not stored, the
+  two disputes are ignored as UnknownTx, and the output prints normally. A test
+  in engine.rs replays exactly this scenario.
+
+  2. Major: Trim::All created a new record for every row
+
+  In short: the plan wanted one StringRecord reused for every row, so reading a
+  row allocates nothing. With Trim::All, the csv crate replaces that record with
+  a newly allocated one on every row, so the reuse did nothing. This is a
+  performance problem only; the output was always correct.
+
+  Before. The reader was built like this:
+
+  ReaderBuilder::new().trim(csv::Trim::All).flexible(true).from_reader(source)
+
+  and the loop called read_record(&mut self.record) on the same record each
+  time. Here is what csv 1.4.0 does inside read_record (from reader.rs and
+  string_record.rs in the crate source):
+
+  pub fn read_record(&mut self, record: &mut StringRecord) -> Result<bool> {
+      let result = record.read(self);          // fills your buffer, reusing it
+      if self.state.trim.should_trim_fields() {
+          record.trim();                        // ↓
+      }
+      ...
+  }
+
+  pub fn trim(&mut self) {
+      // TODO: We could likely do this in place, but for now, we allocate.
+      let mut trimmed = StringRecord::with_capacity(self.as_slice().len(),
+  self.len());
+      for field in &*self { trimmed.push_field(field.trim()); }
+      *self = trimmed;                          // your reused buffer is dropped
+  }
+
+  So each row filled the reused buffer, copied the trimmed fields into a new
+  one, and dropped the old one. The library's own TODO comment admits this. On a
+  file with millions of rows, that means millions of allocations and frees,
+  which the plan's design meant to avoid.
+
+  After (src/input/csv_parse.rs):
+  - The builder has no .trim(...), so read_record really reuses self.record.
+  - The header is the one thing trimmed through the crate, once, in
+    CsvTransactions::new (headers.trim()). That allocates once per file, not per
+    row.
+  - CsvRow now borrows its fields as &'a str slices of the record, so
+    deserializing copies nothing:
+  pub struct CsvRow<'a> { pub tx_type: &'a str, pub client: &'a str, pub tx: &'a
+  str, pub amount: Option<&'a str> }
+  - The conversion to Transaction trims each field with str::trim(). That
+    returns a shorter slice of the same bytes and allocates nothing. Then it
+    parses the field: row.client.trim().parse(), and so on.
+
+  The whitespace rules are unchanged. csv's StringRecord::trim used str::trim
+  too, which removes Unicode whitespace, and the existing whitespace tests still
+  pass. A valid row now allocates nothing. A bad row still allocates, because
+  its BadRow reason is a String, but that only happens on the error path.
+
+  3. Is dispute,1,1,abc now accepted?
+
+  Yes. It is an accepted dispute. The abc is ignored and never parsed.
+
+  I ran it on the current binary:
+
+  type,client,tx,amount
+  deposit,1,1,10
+  dispute,1,1,abc
+  client,available,held,total,locked
+  1,0,10,10,false
+
+  The dispute was applied: the 10 moved from available to held.
+
+  Why it used to fail. The old CsvRow had amount: Option<Amount>, so serde
+  parsed the amount column as a decimal while deserializing the row. That
+  happened before the code knew the row was a dispute. abc failed that parsing,
+  so the whole row became a BadRow and the dispute was lost. That contradicted
+  plan step 5, which says the amount on dispute, resolve and chargeback rows is
+  dropped without error.
+
+  Now. The amount is read as text (Option<&str>). parse_tx_amount is called only
+  in the "deposit" and "withdrawal" arms of TryFrom<CsvRow>
+  (src/input/csv_row.rs). The "dispute", "resolve" and "chargeback" arms never
+  look at it. The same applies to resolve and chargeback rows. The test
+  amount_on_a_dispute_row_is_ignored_even_when_not_a_number covers it.
+
+  The trade-off. A garbage amount on a dispute row is now ignored without any
+  warning, not even at warn level. That matches the plan, but you might want a
+  visible warning. In that case, the row could still be applied and a
+  tracing::warn! logged when the amount field isn't empty. Tell me if you want
+  that.
+
+✻ Crunched for 1m 5s · done 2:52 PM
+
+❯ 1. Critical: Decimal::checked_add rounds instead of failing                   
+  - write shorter version of the issue, this is too broad                       
+
+⏺ 1. Critical: Decimal::checked_add rounds instead of failing
+
+  The issue: rust_decimal's checked_add returns None only when the integer part
+  overflows. If the exact result has too many digits to store, it rounds and
+  returns Some. So "checked" arithmetic could lose money without an error.
+  Measured on 1.43.0:
+
+  MAX + 0.4  = Some(MAX)     ← 0.4 lost
+  MAX - 0.4  = Some(MAX)     ← 0.4 not subtracted
+  MAX + 0.8  = None
+
+  How it led to a crash: deposit MAX, deposit 0.4 twice, then dispute both small
+  deposits. Each 0.4 deposit is stored but not credited, because MAX + 0.4
+  rounds back to MAX. Each dispute adds 0.4 to held without taking it from
+  available. held reaches 0.8, and when the output is written, total() = MAX +
+  0.8 overflows, so its expect panics. All rows are processed but nothing is
+  printed.
+
+  The fix:
+  - Amount::checked_add and checked_sub now do exact i128 arithmetic. They
+    return None when the result can't be stored exactly.
+  - Every engine method checks that available + held fits before it writes
+    anything. In the scenario above, the 0.4 deposits are rejected as Overflow
+    and the output prints normally.
+
+✻ Crunched for 4s · done 2:55 PM
+
+※ recap: The payments engine from impl_plan.md is built and went through three review-and-fix rounds; nothing is committed and one Major two-pass stdin rewind issue is still open. Next, decide whether to fix it and answer the two open questions.
+
+❯ > 1. Critical: Decimal::checked_add rounds instead of failing                 
+  is this reason why types.rs custom logic was added ?                          
+
+  Ran 1 shell command (ctrl+o to expand)
+
+⏺ Yes, but only part of types.rs exists because of it. The custom code there has
+  four different reasons.
+
+  Added for this finding (the Critical rounding issue):
+  - Amount::checked_add and checked_sub (src/domain/types.rs:23-34). Before,
+    they just called Decimal::checked_add/checked_sub. Now they line both values
+    up at the same scale as i128 mantissas, add them with i128::checked_add,
+    and convert back.
+  - The two helpers align_mantissa and create_exact_decimal (types.rs:113-125).
+    create_exact_decimal strips trailing zeros and then calls
+    Decimal::try_from_i128_with_scale. That call is where an inexact result
+    becomes None: it fails when the mantissa needs more than 96 bits.
+
+  Added for other findings:
+  - FromStr for Amount (types.rs:47-70). This is the same kind of rounding
+    problem, but when the input is parsed. Finding C4: Decimal parsing rounded
+    79228162514264337593543950335.00001 to MAX, so it passed the precision
+    check. That's why it calls from_str_exact, which fails instead of rounding.
+    The digits-only check in the same function is from finding L2 (1_000 was
+    accepted).
+  - TxAmount (types.rs:79-108). Finding C6: a library caller could send a
+    negative withdrawal. A deposit or withdrawal amount can now only be built
+    through TxAmount::new, which checks that it is positive and has at most 4
+    decimal places.
+
+  From the original plan:
+  - The Display impl (round_dp(4) then normalize()), is_positive and
+    decimal_places. These are in plan step 1.
+
+✻ Baked for 17s · done 4:35 PM
+
+❯ This is overkill, and it will make the crate harder to maintain. Balances     
+  never get near Decimal::MAX in this task or in real payments. Decimal::MAX +  
+  0.4 rounding down to Decimal::MAX is a known design choice by the             
+  rust_decimal author: the type drops digits that do not fit in 96 bits, and    
+  checked_add returns None only on a real overflow. Accepting 1_000 is also     
+  fine, because the parser treats _ as a thousands separator and the value is   
+  1000. Use Decimal::checked_add and Decimal::checked_sub                       
+
+  Read 4 files, ran 2 shell commands (ctrl+o to expand)
+
+⏺ Now the edits: types.rs first.
+
+⏺ Update(src/domain/types.rs)
+  ⎿  Added 4 lines, removed 8 lines
+      19      /// Most decimal places an amount may have, in input and in
+           output.
+      20      pub const MAX_DECIMAL_PLACES: u32 = 4;
+      21 
+      22 -    /// Exact sum, or `None` when it can't be stored without ro
+         -unding.                                                        
+      22 +    /// Sum, or `None` on overflow. Like `Decimal`, it rounds d
+         +igits that don't fit in 96 bits.                               
+      23      pub fn checked_add(self, other: Amount) -> Option<Amount> {
+      24 -        let scale = self.0.scale().max(other.0.scale());       
+      25 -        let self_mantissa = align_mantissa(self.0, scale)?;    
+      26 -        let other_mantissa = align_mantissa(other.0, scale)?;  
+      27 -        let sum_mantissa = self_mantissa.checked_add(other_mant
+         -issa)?;                                                        
+      28 -        create_exact_decimal(sum_mantissa, scale).map(Amount)  
+      24 +        self.0.checked_add(other.0).map(Amount)                
+      25      }
+      26 
+      31 -    /// Exact difference, or `None` when it can't be stored wit
+         -hout rounding.                                                 
+      27 +    /// Difference, or `None` on overflow. Like `Decimal`, it r
+         +ounds digits that don't fit in 96 bits.                        
+      28      pub fn checked_sub(self, other: Amount) -> Option<Amount> {
+      33 -        self.checked_add(Amount(-other.0))                     
+      29 +        self.0.checked_sub(other.0).map(Amount)                
+      30      }
+      31 
+      32      pub fn is_positive(self) -> bool {
+
+⏺ Update(src/domain/types.rs)
+  ⎿  Removed 10 lines
+      44 
+      45      /// Parses the exact value, or fails rather than round. Tra
+          iling fractional zeros are dropped.
+      46      fn from_str(amount_text: &str) -> Result<Self, Self::Err> {
+      47 -        let unsigned_text = amount_text.strip_prefix(['+', '-']
+         -).unwrap_or(amount_text);                                      
+      48 -                                                               
+      49 -        let has_only_digits_and_points = unsigned_text         
+      50 -            .bytes()                                           
+      51 -            .all(|byte| byte.is_ascii_digit() || byte == b'.');
+      52 -                                                               
+      53 -        if !has_only_digits_and_points {                       
+      54 -            return Err("only a sign, digits and a decimal point
+         - are allowed".into());                                         
+      55 -        }                                                      
+      56 -                                                               
+      47          let significant_text = if amount_text.contains('.') {
+      48              amount_text.trim_end_matches('0')
+      49          } else {
+
+⏺ Update(src/domain/types.rs)
+  ⎿  Removed 15 lines
+       95      }
+       96  }
+       97 
+       98 -/// Mantissa of `value` written with `scale` decimal places.  
+       99 -fn align_mantissa(value: Decimal, scale: u32) -> Option<i128> 
+          -{                                                             
+      100 -    let scale_factor = 10_i128.checked_pow(scale - value.scale
+          -())?;                                                         
+      101 -    value.mantissa().checked_mul(scale_factor)                
+      102 -}                                                             
+      103 -                                                              
+      104 -/// `mantissa / 10^scale` without trailing zeros, or `None` if
+          - it doesn't fit in a `Decimal`.                               
+      105 -fn create_exact_decimal(mut mantissa: i128, mut scale: u32) ->
+          - Option<Decimal> {                                            
+      106 -    while scale > 0 && mantissa % 10 == 0 {                   
+      107 -        mantissa /= 10;                                       
+      108 -        scale -= 1;                                           
+      109 -    }                                                         
+      110 -    Decimal::try_from_i128_with_scale(mantissa, scale).ok()   
+      111 -}                                                             
+      112 -                                                              
+       98  #[cfg(test)]
+       99  mod tests {
+      100      use super::*;
+
+⏺ Update(src/domain/types.rs)
+  ⎿  Added 1 line, removed 13 lines
+      128      }
+      129 
+      130      #[test]
+      131 -    fn checked_arithmetic_rejects_a_result_it_would_round() { 
+      131 +    fn checked_add_returns_none_on_overflow() {               
+      132          let max_amount = parse_amount(MAX_AMOUNT_TEXT);
+      133 -        let small_amount = parse_amount("0.4");               
+      133 
+      135 -        assert_eq!(max_amount.checked_add(small_amount), None)
+          -;                                                             
+      136 -        assert_eq!(max_amount.checked_sub(small_amount), None)
+          -;                                                             
+      134          assert_eq!(max_amount.checked_add(parse_amount("1")),
+           None);
+      135      }
+      136 
+      137      #[test]
+      141 -    fn checked_add_keeps_an_exact_sum_that_fits_without_traili
+          -ng_zeros() {                                                  
+      142 -        let large_amount = parse_amount("792281625142643375935
+          -4395033.5");                                                  
+      143 -                                                              
+      144 -        let sum = large_amount.checked_add(parse_amount("0.5")
+          -);                                                            
+      145 -                                                              
+      146 -        assert_eq!(sum, Some(parse_amount("7922816251426433759
+          -354395034")));                                                
+      147 -    }                                                         
+      148 -                                                              
+      149 -    #[test]                                                   
+      138      fn tx_amount_rejects_zero_negative_and_too_precise_amounts
+           () {
+      139          assert_eq!("0".parse::<TxAmount>(), Err(TxAmountError:
+           :NonPositive));
+      140          assert_eq!("-1".parse::<TxAmount>(), Err(TxAmountError
+           ::NonPositive));
+
+⏺ Update(src/domain/types.rs)
+  ⎿  Removed 13 lines
+      150      }
+      151 
+      152      #[test]
+      153 -    fn tx_amount_rejects_characters_other_than_sign_digits_and
+          -_point() {                                                    
+      154 -        for amount_text in ["1_000", "1_0.5", "1.5_"] {       
+      155 -            let tx_amount = amount_text.parse::<TxAmount>();  
+      156 -                                                              
+      157 -            assert!(                                          
+      158 -                matches!(tx_amount, Err(TxAmountError::Unparsa
+          -ble(_))),                                                     
+      159 -                "{amount_text:?} gave {tx_amount:?}"          
+      160 -            );                                                
+      161 -        }                                                     
+      162 -        assert!("+1.5".parse::<TxAmount>().is_ok());          
+      163 -    }                                                         
+      164 -                                                              
+      165 -    #[test]                                                   
+      153      fn tx_amount_accepts_trailing_zeros_past_four_places() {
+      154          let tx_amount = "1.000000000000000000000000000000".par
+           se::<TxAmount>();
+      155 
+
+⏺ Update(src/domain/engine.rs)
+  ⎿  Added 12 lines, removed 9 lines
+      542      }
+      543 
+      544      #[test]
+      545 -    fn deposits_that_would_round_are_rejected_and_total_stays_
+          -exact() {                                                     
+      546 -        let mut engine = process_transactions(&[create_deposit
+          -(1, 1, MAX_AMOUNT_TEXT)]);                                    
+      545 +    fn dispute_that_would_overflow_the_total_is_rejected() {  
+      546 +        // `Decimal` rounds MAX + 0.4 and MAX - 0.4 back to MA
+          +X, so each dispute adds 0.4 to                                
+      547 +        // `held` without lowering `available`. The second one
+          + would push the total past MAX.                               
+      548 +        let mut engine = process_transactions(&[              
+      549 +            create_deposit(1, 1, MAX_AMOUNT_TEXT),            
+      550 +            create_deposit(1, 2, "0.4"),                      
+      551 +            create_deposit(1, 3, "0.4"),                      
+      552 +            create_dispute(1, 2),                             
+      553 +        ]);                                                   
+      554 
+      548 -        for tx in [2, 3] {                                    
+      549 -            let deposit_result = engine.process(create_deposit
+          -(1, tx, "0.4"));                                              
+      550 -            let dispute_result = engine.process(create_dispute
+          -(1, tx));                                                     
+      555 +        let dispute_result = engine.process(create_dispute(1, 
+          +3));                                                          
+      556 
+      552 -            assert_eq!(deposit_result, Err(TxError::Overflow {
+          - tx: TxId(tx) }));                                            
+      553 -            assert_eq!(dispute_result, Err(TxError::UnknownTx 
+          -{ tx: TxId(tx) }));                                           
+      554 -        }                                                     
+      555 -        let expected_row = format!("{MAX_AMOUNT_TEXT},0,{MAX_A
+          -MOUNT_TEXT},false");                                          
+      557 +        assert_eq!(dispute_result, Err(TxError::Overflow { tx:
+          + TxId(3) }));                                                 
+      558 +        let expected_row = format!("{MAX_AMOUNT_TEXT},0.4,{MAX
+          +_AMOUNT_TEXT},false");                                        
+      559          assert_eq!(format_account_row(&engine, 1), expected_ro
+           w);
+      560      }
+      561 
+
+⏺ Update(src/domain/account.rs)
+  ⎿  Added 2 lines, removed 2 lines
+      21      }
+      22 
+      23      pub fn total(&self) -> Amount {
+      24 -        // The engine checks that `available + held` fits befor
+         -e every balance change, and                                    
+      25 -        // `checked_add` is exact, so this sum always fits.    
+      24 +        // Before every balance change, the engine checks that 
+         +this same                                                      
+      25 +        // `available.checked_add(held)` returns `Some`, so it 
+         +can't fail here.                                               
+      26          self.available
+      27              .checked_add(self.held)
+      28              .expect("the engine keeps available + held in range
+          ")
+⏺ Update(tests/data/bad_rows.csv)
+  ⎿  Removed 1 line
+      12  deposit,2,11,-5
+      13  deposit,1,12,10,25
+      14  deposit,1,10,2.5
+      15 -deposit,1,13,1_000                                             
+
+⏺ Now the docs.
+
+  Read 2 files (ctrl+o to expand)
+
+⏺ Update(docs/impl_plan.md)
+  ⎿  Added 8 lines, removed 9 lines
+      127  `Amount` exposes only what the rest of the code needs, so the
+           representation can be swapped
+      128  later (BR §2):
+      129 
+      130 -- `checked_add` and `checked_sub`, both returning `Option<Amou
+          -nt>`. They are exact: `None` when                             
+      131 -  the exact result doesn't fit in a `Decimal`. `Decimal`'s own
+          - `checked_add` rounds when the                                
+      132 -  result needs more digits than it holds (`Decimal::MAX + 0.4`
+          - gives `Decimal::MAX`), so the sum                            
+      133 -  is computed on the `i128` mantissas at a common scale, and t
+          -railing zeros are dropped before                              
+      134 -  converting back with `Decimal::try_from_i128_with_scale`;   
+      130 +- `checked_add` and `checked_sub`, both returning `Option<Amou
+          +nt>`. They call `Decimal`'s own                               
+      131 +  `checked_add` and `checked_sub`, which return `None` only on
+          + overflow. Digits that don't fit                              
+      132 +  in 96 bits are rounded (`Decimal::MAX + 0.4` gives `Decimal:
+          +:MAX`). Real balances never get                               
+      133 +  near that size;                                             
+      134  - `ZERO`, `is_positive()`, `decimal_places()`;
+      136 -- a `FromStr` impl that parses the exact value or fails, never
+          - rounds: it accepts only an                                   
+      137 -  optional sign, ASCII digits and `.` (`Decimal::from_str_exac
+          -t` would skip `_`, so `1_000`                                 
+      138 -  would pass), drops trailing fractional zeros, then calls `De
+          -cimal::from_str_exact`. `TxAmount`'s `FromStr` uses it, then  
+      139 -  calls `TxAmount::new`;                                      
+      135 +- a `FromStr` impl that parses the exact value or fails, never
+          + rounds: it drops trailing                                    
+      136 +  fractional zeros, then calls `Decimal::from_str_exact`. Like
+          + `Decimal`, it accepts `_` as a                               
+      137 +  digit separator, so `1_000` is 1000. `TxAmount`'s `FromStr` 
+          +uses it, then calls                                           
+      138 +  `TxAmount::new`;                                            
+      139  - a `Display` impl that prints at most 4 decimal places: `roun
+           d_dp(4)` then `normalize()`,
+      140    so `1.5000` prints as `1.5`. Watch for negative zero. `norma
+           lize()` must not let `-0` print
+      141    as `-0`; add a test.
+
+⏺ Update(docs/impl_plan.md)
+  ⎿  Added 1 line, removed 3 lines
+      150  ### Tests
+      151 
+      152  - `Display`: `1.5` → `"1.5"`, `1.0000` → `"1"`, `-2.25` → `"-2
+           .25"`, zero → `"0"`.
+      153 -- `checked_add` and `checked_sub` return `None` when they woul
+          -d round (`Decimal::MAX` plus or                               
+      154 -  minus `0.4`) and on overflow (`Decimal::MAX` plus 1).       
+      155 -- `checked_add` keeps an exact sum that fits only without its 
+          -trailing zeros.                                               
+      153 +- `checked_add` returns `None` on overflow (`Decimal::MAX` plu
+          +s 1).                                                         
+      154  - `TxAmount` rejects `0`, `-1`, `1.23456` and `1.00001`, accep
+           ts `1.2345`, and accepts `1`
+      155    followed by 30 zeros after the point.
+      156  - A `TxAmount` text that `Decimal::from_str` would round (`Dec
+           imal::MAX` followed by `.00001`)
+
+⏺ Update(docs/impl_plan.md)
+  ⎿  Removed 1 line
+      155    followed by 30 zeros after the point.
+      156  - A `TxAmount` text that `Decimal::from_str` would round (`Dec
+           imal::MAX` followed by `.00001`)
+      157    is rejected.
+      158 -- `TxAmount` rejects `1_000`, `1_0.5` and `1.5_`, and accepts 
+          -`+1.5`.                                                       
+      158 
+      159  Commit point: "Add domain base types".
+      160 
+
+⏺ Update(docs/impl_plan.md)
+  ⎿  Added 5 lines, removed 2 lines
+      195  - `total()` is computed as `available + held`; it is never sto
+           red (BR §5).
+      196  - `total()` uses `checked_add` plus an `expect`. This is the o
+           ne allowed `expect`. It can't fire
+      197    because the engine keeps an invariant: **`available + held`
+           always fits.** Every engine
+      198 -  method checks that the new total fits before it changes a ba
+          -lance (step 4), and `checked_add`                             
+      199 -  is exact, so no check passes on a rounded value.            
+      198 +  method checks that `available.checked_add(held)` returns `So
+          +me` for the new balances before                               
+      199 +  it writes them (step 4). `total()` makes the same call on th
+          +e same values, so it can't fail.                              
+      200 +  The check is needed on every change, not only on deposits: `
+          +Decimal` rounds, so a dispute can                             
+      201 +  raise `held` without lowering `available` by the same amount
+          + when the balance is near                                     
+      202 +  `Decimal::MAX`.                                             
+      203 
+      204    Put this reasoning in a comment next to the `expect`.
+      205 
+
+⏺ Update(README.md)
+  ⎿  Added 2 lines, removed 2 lines
+      67 
+      68  - **IDs:** `ClientId(u16)` and `TxId(u32)` are newtypes, so the
+           compiler stops a tx ID from
+      69    being passed where a client ID is expected.
+      70 -- **Amounts:** `Amount` wraps `rust_decimal::Decimal`. Arithmet
+         -ic is exact and                                                
+      71 -  overflow-checked: a result that would have to be rounded is r
+         -ejected. The rest of the code                                  
+      70 +- **Amounts:** `Amount` wraps `rust_decimal::Decimal`. Arithmet
+         +ic is overflow-checked with                                    
+      71 +  `Decimal`'s `checked_add` and `checked_sub`. The rest of the 
+         +code                                                           
+      72    doesn't depend on the representation. A deposit or withdrawal
+           carries a `TxAmount`, which
+      73    can only be built positive with at most 4 decimal places, so
+          the engine never sees an
+      74    invalid amount, whoever builds the transaction.
+
+⏺ Update(README.md)
+  ⎿  Removed 1 line
+      112    - rows with more fields than the header;
+      113    - deposits or withdrawals without an amount;
+      114    - zero or negative amounts;
+      115 -  - amounts with any character other than a sign, digits and o
+          -ne `.`, such as `1_000`;                                      
+      115    - amounts with more than 4 decimal places. These are rejecte
+           d, not rounded, because
+      116      silently changing an amount is worse for a bank than refus
+           ing it.
+      117  - **Only deposits and withdrawals create an account**, even wh
+           en the engine rejects them
+
+⏺ Update(README.md)
+  ⎿  Added 1 line, removed 1 line
+      216    - withdrawals with too little money;
+      217    - `available` going negative.
+      218  - **Unit tests for parsing** cover spaces, missing amounts, mo
+           re than 4 decimal places, zero
+      219 -  and negative amounts, amounts that would be rounded, amounts
+          - with `_`, unknown types, rows with more fields               
+      219 +  and negative amounts, amounts that would be rounded, unknown
+          + types, rows with more fields                                 
+      220    than the header, and an amount on a dispute row.
+      221  - **Unit tests for the store** cover the two-pass filter and d
+           uplicate IDs.
+      222  - **CLI integration tests** run the real binary on the sample
+           files in `tests/data/`. Each
+
+  Read 1 file, ran 1 shell command (ctrl+o to expand)
+
+⏺ Update(docs/impl_plan.md)
+  ⎿  Added 3 lines, removed 2 lines
+      391  - deposit 10, withdraw 10, dispute the deposit → `available` i
+           s −10, `held` 10, total 0;
+      392  - a duplicate deposit ID is rejected and its amount is not cre
+           dited;
+      393  - a deposit that would overflow is rejected and leaves the acc
+           ount unchanged;
+      394 -- deposits that `Decimal` would round into the balance (`0.4` 
+          -on top of `Decimal::MAX`) are                                 
+      395 -  rejected and not stored, so a later dispute of them is ignor
+          -ed and `total()` still works.                                 
+      394 +- deposit `Decimal::MAX`, deposit `0.4` twice, dispute both: `
+          +Decimal` rounds, so each dispute                              
+      395 +  raises `held` without lowering `available`. The second dispu
+          +te would push the total past                                  
+      396 +  `Decimal::MAX`, so it is rejected with `Overflow` and `total
+          +()` still works.                                              
+      397 
+      398  For the "ignored" cases, also assert which `TxError` variant `
+           process` returned. That proves the
+      399  row was rejected for the intended reason, not by accident.
+
+⏺ Update(docs/impl_plan.md)
+  ⎿  Added 2 lines, removed 3 lines
+      444  - `ExtraFields`: the row has more fields than the header (step
+            7 checks it);
+      445  - `UnknownType`, `InvalidClient`, `InvalidTx`: a field that do
+           esn't parse;
+      446  - `MissingAmount`: deposit or withdrawal without an amount;
+      447 -- `InvalidAmount(TxAmountError)`: an amount that isn't an exac
+          -t number (including one with                                  
+      448 -  `_` or any character other than a sign, digits and `.`), is 
+          -zero or negative, or                                          
+      449 -  has more than 4 decimal places. Rejected, not rounded (BR §1
+          -0).                                                           
+      447 +- `InvalidAmount(TxAmountError)`: an amount that isn't an exac
+          +t number, is zero or negative,                                
+      448 +  or has more than 4 decimal places. Rejected, not rounded (BR
+          + §10).                                                        
+      449 
+      450  ### Tests (BR §12)
+      451 
+
+⏺ Update(docs/impl_plan.md)
+  ⎿  Added 1 line, removed 1 line
+      726  | `ignored_references`       | Disputes on an unknown tx, a wi
+           thdrawal, another client's deposit; resolve/chargeback on an u
+           ndisputed tx |
+      727  | `negative_available`       | Deposit 10, withdraw 10, disput
+           e the deposit                  |
+      728  | `insufficient_funds`       | A failed withdrawal leaves the
+           balance unchanged              |
+      729 -| `bad_rows`                 | Unknown type, missing amount, 5
+          - decimal places, zero and negative amounts, an amount with `_`
+          -, a garbage line, a row with more fields than the header |    
+      729 +| `bad_rows`                 | Unknown type, missing amount, 5
+          + decimal places, zero and negative amounts, a garbage line, a 
+          +row with more fields than the header |                        
+      730  | `precision_and_whitespace` | Amounts with 0–4 decimal places
+           , extra spaces, missing trailing amount column |
+      731  | `mixed_clients`            | A few clients interleaved out o
+           f order, around 30 rows        |
+      732  | `header_only`              | No transactions: the output is
+           the header line alone          |
+
+  Ran 1 shell command (ctrl+o to expand)
+
+⏺ Amount now uses Decimal::checked_add and Decimal::checked_sub, and 1_000 is
+  accepted again. Build, tests (52 unit, 8 CLI, 1 embedding), clippy and fmt all
+  pass. Nothing is committed.
+
+  What changed:
+  - src/domain/types.rs:
+    - Amount::checked_add and checked_sub are each one line that calls Decimal.
+      The two i128 helper functions are deleted.
+    - The check that rejected _ is gone from Amount::from_str. Running
+      deposit,1,1,1_000 through the binary now gives a balance of 1000.
+    - The tests for exact arithmetic and for _ are gone. They are replaced by
+      one test: MAX + 1 returns None.
+  - tests/data/bad_rows.csv: I removed the 1_000 row, since it is no longer a
+    bad row. The expected output is unchanged.
+  - README.md and docs/impl_plan.md: the text about exact arithmetic and
+    rejecting _ is gone. The plan now says that Decimal rounds digits that don't
+    fit.
+
+  What I kept: the total check in every engine method (check_total_fits).
+  Without it, a crafted CSV can make the program panic. With rounding back, a
+  dispute near Decimal::MAX can raise held without lowering available. In the
+  case from before, the second dispute would then make total() overflow, and the
+  expect in it would panic.
+
+  The check calls the same available.checked_add(held) that total() calls, on
+  the values about to be written. So the expect can't fire, rounding or not. In
+  that case, the second dispute is now rejected with Overflow, and the new
+  engine test dispute_that_would_overflow_the_total_is_rejected covers it. I
+  updated the comment next to the expect to say this.
+
+  One thing about _: Decimal drops _ anywhere in the number, not only between
+  groups of thousands. 1_0.5 parses as 10.5 and 1.5_ as 1.5. I left that as is,
+  since you said accepting _ is fine.
+
+  I kept the other parsing fix (C4: from_str_exact, so an input amount is never
+  rounded while it is parsed), because you didn't mention it. Tell me if you
+  want that reverted too.
+
+✻ Sautéed for 1m 56s · done 4:43 PM
+
+※ recap: The payments engine from the plan is built, reviewed and passing all checks. As you asked, it now uses Decimal's own checked_add/checked_sub and accepts 1_000. Next step: tell me whether to also revert the exact-parsing fix (C4), or commit.
+
+❯ also all edits go to subagent gw-teach-lead as first impl, remember that      
+
+  Ran 1 shell command, wrote 1 memory (ctrl+o to expand)
+
+⏺ Saved. From now on every code, test and doc change goes to the gw-tech-lead
+  subagent. I'll still read files and run checks myself.
+
+  The checked_add change I just made myself stays as it is, and it passes all
+  checks. If you want gw-tech-lead to review it, say so.
+
+✻ Cogitated for 9s · done 4:57 PM
+
+※ recap: The payments engine from docs/impl_plan.md is built and went through three review rounds; on your request I switched Amount back to Decimal's own checked_add and checked_sub, and all checks pass. Next, you decide whether gw-tech-lead should review that change.
+
+❯ 1. Should the missing Known limitations section be written                    
+     No I will later add it                                                     
+  2. Logs on stderr include ANSI colour codes even when stderr is redirected to 
+  a file                                                                        
+     we do not want any additional colours                                      
+
+⏺ gw-tech-lead(Disable ANSI colours in logs)
+  ⎿  Backgrounded agent (↓ to manage · ctrl+o to expand)
+
+⏺ 1. I'll leave the Known limitations section for you to add later.
+  2. gw-tech-lead is turning ANSI colours off completely, so stderr logs will
+     have no colour codes, even on a terminal. It will also add a test check
+     that stderr has no escape codes, if that's cheap, and run all four checks.
+     I'll report back when it's done.
+✻ Churned for 8s · done 5:06 PM
+
+› Message from gw-tech-lead
+  The log output on stderr no longer contains ANSI colour codes, on a terminal
+  or when redirected. Build, tests, clippy and the format check all pass.
+
+  **Fix:** in
+  `/Users/whale/.herdr/worktrees/rust-csv-task/impl-plan-v0/src/main.rs`, the
+  logging setup now has `.with_ansi(false)` after `.with_writer(io::stderr)`.
+  Colours are off in every case; there is no terminal detection.
+
+  **Regression check:** in
+  `/Users/whale/.herdr/worktrees/rust-csv-task/impl-plan-v0/tests/cli.rs`, the
+  existing test `bad_rows_are_logged_to_stderr_and_stdout_holds_only_the_csv`
+  has one more line:
+  ```rust
+  assert!(!output.stderr.contains(&0x1b), "stderr holds ANSI escape codes");
+  ```
+  I added it before the fix, and it failed then. It passes now.
+
+  **Docs (small edits):**
+  -
+  `/Users/whale/.herdr/worktrees/rust-csv-task/impl-plan-v0/docs/impl_plan.md`,
+  step 10 item 1: now names `.with_ansi(false)` and says logs carry no colour
+  codes, even on a terminal. The `bad_rows` test bullet now also says stderr
+  holds no `\x1b` byte.
+  - `/Users/whale/.herdr/worktrees/rust-csv-task/impl-plan-v0/README.md`: the
+  logging bullet now says logs go to stderr "as plain text without colours". I
+  rewrapped that bullet to the file's line width. The "Known limitations"
+  section is untouched.
+
+  **Checks:**
+
+  | Command | Result |
+  |---|---|
+  | `cargo build` | ok |
+  | `cargo test` | all pass: 52 unit, 8 cli, 1 embedding |
+  | `cargo clippy --all-targets -- -D warnings` | clean |
+  | `cargo fmt --check` | clean |
+
+  I ran `rustfmt --edition 2024` on `src/main.rs` and `tests/cli.rs` only.
+
+  **Skill checklists** (DDD, clean code, pragmatic programmer): no item fails.
+  The change touches only the binary's logging setup, so the domain, aggregates
+  and bounded context are untouched. The regression test protects the no-colours
+  rule and was run before and after the fix.
+
+  Nothing was committed.
+
+⏺ Logs on stderr no longer contain colour codes, whether they go to a terminal
+  or a file. All four checks pass: build, tests (52 unit, 8 CLI, 1 embedding),
+  clippy and fmt. Nothing is committed.
+
+  - Fix: the logging setup in src/main.rs now has .with_ansi(false), so colours
+    are always off.
+  - Test: bad_rows_are_logged_to_stderr_and_stdout_holds_only_the_csv in
+    tests/cli.rs now also checks that stderr contains no escape byte (\x1b).
+    gw-tech-lead ran it before the fix and it failed; now it passes.
+  - Docs: plan step 10 and the README's logging bullet now say logs are plain
+    text without colours. The Known limitations section is untouched.
+
+✻ Cooked for 2s · done 5:06 PM
+
+⏺ Agent "Disable ANSI colours in logs" finished · 31s
+
+※ recap: The payments engine from the plan is built, reviewed in three rounds, and fixed, and the latest change removed colour codes from stderr logs, with all checks passing. Next, you decide whether to fix the open two-pass stdin rewind issue, then commit.
+
+❯ Looking at the @tests/embedding.rs we can see that Handler which is main      
+  structure to use when embedding the code is named in very vague way that      
+  would not work well                                                           
+  for other developers that would have to reuse it.                             
+  Rename it to PaymentProcessor, wdyt ?                                         
+  ⎿  Read tests/embedding.rs (40 lines)
+
+⏺ I agree Handler is too vague, but I'd pick PaymentsPipeline over
+  PaymentProcessor, for two reasons.
+
+  1. PaymentProcessor blurs it with the engine. PaymentsEngine::process is what
+     actually processes each transaction. A developer seeing both
+     PaymentProcessor and PaymentsEngine would have to read the code to know
+     which one applies the payment rules. The struct only wires a reader, the
+     engine and a writer together and runs the loop.
+  2. The code and docs already call it a pipeline. The README says "Another
+     program can run the same pipeline…", and the embedding test is
+     library_runs_the_pipeline_from_memory_to_a_file. Payments (plural) also
+     matches PaymentsEngine.
+
+  Embedding code would read like this:
+
+  let engine = PaymentsEngine::new(MemoryStore::default());
+  PaymentsPipeline::new(reader, writer, engine).run()?;
+
+  Whichever name you pick, the related names should follow it so they stay
+  consistent:
+  - handler.rs → pipeline.rs
+  - HandlerError → PipelineError
+  - the private handle function → process_row
+
+  That means updating the docs and README as well.
+
+  Which name should gw-tech-lead use: PaymentsPipeline, or PaymentProcessor as
+  you proposed?
+
+✻ Cooked for 12m 50s · done 5:19 PM
+
+❯ Ok, than we could reanme it like this:                                        
+  PaymentsEngine -> ProcessingEngine                                            
+  Hanlder -> PaymentProcessingPipline                                           
+  wdyt                                                                          
+
+⏺ I'd keep PaymentsEngine and rename only the Handler.
+
+  ProcessingEngine loses the domain. The name no longer says what the engine
+  works on. The task describes the program as "a toy payments engine", and the
+  README, plan and brainstorm all use PaymentsEngine. The engine is the domain
+  core, so its name should carry the domain word.
+
+  Both names would contain "Processing". That brings back the confusion we were
+  trying to remove. A developer would see ProcessingEngine and
+  PaymentProcessingPipeline and still have to ask which one does the processing.
+
+  PaymentProcessingPipeline itself is fine. It's clear, just long, and with
+  "Pipeline" in the name, "Processing" doesn't add much. One thing: it's spelled
+  "Pipeline". Your message has "Pipline".
+
+  My suggestion:
+
+  ┌─────────────────────┬───────────────────────────────────────────────────┐
+  │         Now         │                     Rename to                     │
+  ├─────────────────────┼───────────────────────────────────────────────────┤
+  │ PaymentsEngine      │ keep                                              │
+  ├─────────────────────┼───────────────────────────────────────────────────┤
+  │ Handler             │ PaymentsPipeline (or PaymentProcessingPipeline if │
+  │                     │  you want it more explicit)                       │
+  ├─────────────────────┼───────────────────────────────────────────────────┤
+  │ handler.rs /        │ pipeline.rs / PipelineError                       │
+  │ HandlerError        │                                                   │
+  └─────────────────────┴───────────────────────────────────────────────────┘
+
+  Embedding code would then read:
+
+  let engine = PaymentsEngine::new(MemoryStore::default());
+  PaymentsPipeline::new(reader, writer, engine).run()?;
+
+  Should gw-tech-lead go ahead with PaymentsPipeline, or with
+  PaymentProcessingPipeline?
+
+✻ Brewed for 8s · done 5:21 PM
+
+❯ use PaymentProcessingPipeline insted of Handler                               
+
+⏺ gw-tech-lead(Rename Handler to PaymentProcessingPipeline)
+  ⎿  Backgrounded agent (↓ to manage · ctrl+o to expand)
+
+⏺ gw-tech-lead is renaming Handler to PaymentProcessingPipeline and updating the
+  README and docs to match. PaymentsEngine stays as it is.
+
+  The related names are changing too, as in my earlier table:
+  - handler.rs becomes pipeline.rs.
+  - HandlerError becomes PipelineError.
+  - The private handle function becomes process_row or process_item. I left that
+    choice to gw-tech-lead.
+
+  I'll report back with the check results when it's done.
+
+✻ Sautéed for 11s · done 5:36 PM
+
+› Message from gw-tech-lead
+  I renamed `Handler` to `PaymentProcessingPipeline` across the code and the
+  three docs. Build, all tests, clippy and the format check pass. Nothing was
+  committed or staged, and `PaymentsEngine` is unchanged.
+
+  **Code**
+  - `src/handler.rs` is now
+  `/Users/whale/.herdr/worktrees/rust-csv-task/impl-plan-v0/src/pipeline.rs`
+  (moved with `git mv`; it is still intent-to-add like the other new files).
+  - Embedders now write `rust_csv_task::PaymentProcessingPipeline`. In `lib.rs`,
+  `pub mod handler` and its re-export became `pub mod pipeline` and `pub use
+  pipeline::PaymentProcessingPipeline`.
+  - `HandlerError` is now `PipelineError` in `errors.rs`. Its doc comments, and
+  the `ReadError` comments that said "the handler logs it…" and "the handler
+  stops the run", now say "the pipeline".
+  - The private policy function is now `process_row`. I chose it over
+  `process_item` because its parameter is already named `parsed_row` and the
+  tests' variables are `parsed_rows`.
+  - In the unit tests, the helper `run_handler` is now `run_pipeline`, and its
+  comment says "Runs a pipeline over…". No test name contained "handler".
+  - The `use crate::handler::…` lines in the CSV readers and writer now point to
+  `crate::pipeline`.
+  - `main.rs` and `tests/embedding.rs` use the new type name.
+  - I ran `rustfmt --edition 2024` on the touched Rust files only. It re-sorted
+  the import lists in `main.rs` and `embedding.rs`.
+
+  **Docs**
+  - **README.md:**
+    - The diagram uses the new name, and I realigned the labels under it.
+    - The bullet describing the type was rewrapped.
+    - The source layout line is now `pipeline.rs  PaymentProcessingPipeline +
+  reader/writer traits`, and the errors line says "pipeline errors".
+    - "each stream would get its own pipeline" and the library example are
+  updated.
+    - I did not add a "Known limitations" section.
+  - **docs/impl_plan.md:**
+    - Both step-table rows (6 and 9) and the module-tree block are updated.
+    - The step 6 `errors.rs` sample, prose and comments now say `PipelineError`
+  and "the pipeline".
+    - The step 9 title is "Step 9: PaymentProcessingPipeline". Its code sample
+  uses `fn process_row(...)`, and its prose and tests list use the new names.
+    - The commit point is now "Add pipeline". Step 10 says "run the pipeline".
+    - The step 11 README note now refers to `pipeline.rs`.
+    - Long lines were rewrapped.
+  - **docs/brainstorm_result.md:** the section header, code sample (`→
+  process_row()`), the "private method, `process_row`" line, the CLI comment,
+  the Async note (rewrapped), the directory layout, the concurrent-streams line,
+  the error-types list and "several embedded pipelines" are all updated.
+
+  In the plan's step 9 sample I left the parameter name `item` as it was; the
+  code uses `parsed_row`.
+
+  **Mentions left on purpose:** the only remaining hits are in
+  `docs/initial_notes.md`, the user's original notes, which were not on the list
+  to update.
+  - Line 30 says "input_reader -> Handler that has reader and writer…". This is
+  the original idea that led to the type, so I left it as history.
+  - Lines 3 and 23 use the verb "handle" in plain English and have nothing to do
+  with the type.
+  - There are no other `Handler`, `handler` or `HandlerError` mentions outside
+  `target/` and `.git/`.
+
+  **Checks**
+  - `cargo build`: ok.
+  - `cargo test`: 52 unit, 8 CLI and 1 embedding test passed, none failed.
+  - `cargo clippy --all-targets -- -D warnings`: clean.
+  - `cargo fmt --check`: clean.
+
+  **Skill checklists** (DDD, clean code, pragmatic): all pass. The type, module,
+  error and function now use one term, "pipeline", in code, tests and docs, and
+  nothing else changed shape.
+
+  **Files changed** (all under
+  `/Users/whale/.herdr/worktrees/rust-csv-task/impl-plan-v0/`):
+  - `src/pipeline.rs` (was `src/handler.rs`)
+  - `src/errors.rs`
+  - `src/lib.rs`
+  - `src/main.rs`
+  - `src/input/csv_stream_reader.rs`
+  - `src/input/csv_file_reader.rs`
+  - `src/output/csv_writer.rs`
+  - `tests/embedding.rs`
+  - `README.md`
+  - `docs/impl_plan.md`
+  - `docs/brainstorm_result.md`
+
+⏺ Handler is now PaymentProcessingPipeline, in the code and in all three docs.
+  Build, tests (52 unit, 8 CLI, 1 embedding), clippy and fmt all pass.
+  PaymentsEngine is unchanged, and nothing is committed.
+
+  Code:
+  - src/handler.rs is now src/pipeline.rs. Embedders use
+    rust_csv_task::PaymentProcessingPipeline.
+  - HandlerError is now PipelineError. Comments that said "the handler" now say
+    "the pipeline".
+  - The private function is now process_row, because its parameter was already
+    named parsed_row.
+  - The test helper run_handler is now run_pipeline.
+  - main.rs, tests/embedding.rs and the readers and writer use the new names.
+
+  Docs:
+  - README.md uses the new name in the diagram, the source layout, the library
+    example and the prose.
+  - docs/impl_plan.md: the step 9 title is now "Step 9:
+    PaymentProcessingPipeline". The step tables, the module tree, the code
+    samples and the commit point are updated too.
+  - docs/brainstorm_result.md uses the new names throughout.
+  - The Known limitations section was not added.
+
+  Left as they were:
+  - docs/initial_notes.md line 30 still says "Handler". These are your original
+    notes, so gw-tech-lead kept them as history.
+  - In the plan's step 9 sample, the parameter is still called item, while the
+    code calls it parsed_row. This is cosmetic; tell me if you want it changed.
+
+✻ Sautéed for 5s · done 5:38 PM
+
+⏺ Agent "Rename Handler to PaymentProcessingPipeline" finished · 1m 29s
+
+❯ > This is cosmetic; tell me if you want it changed.                           
+  yes update it for consistensy                                                 
+
+⏺ gw-tech-lead(Align plan step 9 parameter name)
+  ⎿  Backgrounded agent (↓ to manage · ctrl+o to expand)
+
+⏺ gw-tech-lead is renaming the parameter in the plan's step 9 sample from item
+  to parsed_row, so it matches src/pipeline.rs. It will also check the README
+  and brainstorm doc for the same mismatch. This is a docs-only change. I'll
+  report back when it's done.
+
+✻ Crunched for 5s · done 5:40 PM
+
+› Message from gw-tech-lead
+  I fixed the step 9 sample in docs/impl_plan.md, and the `item` parameter is
+  gone. No code changed and I didn't run any tests, since this is a docs-only
+  change.
+
+  **Changed lines in
+  /Users/whale/.herdr/worktrees/rust-csv-task/impl-plan-v0/docs/impl_plan.md
+  (step 9):**
+  - **Lines 634–637 (code sample):** the old one-line `fn process_row(&mut self,
+  item: Result<Transaction, ReadError>) -> Result<(), PipelineError>;` is
+  replaced with the exact signature from src/pipeline.rs (lines 54–57):
+    ```rust
+    fn process_row(
+        engine: &mut PaymentsEngine<S>,
+        parsed_row: Result<Transaction, ReadError>,
+    ) -> Result<(), ReadError>;
+    ```
+    Matching it exactly changed more than the parameter name:
+    - It is an associated function taking `engine`, not a `&mut self` method.
+    - It returns `ReadError`, not `PipelineError`.
+  - **Lines 641–642 (prose):** "calls `process_row` per item" is now "calls
+  `process_row` for each `parsed_row`". The line got too long, so I wrapped
+  `engine.accounts()` onto line 642.
+  - **Line 646 (policy table header):** the column `Item` is now `` `parsed_row`
+  ``.
+
+  **Not changed:**
+  - "per-item error policy" (line 644). It names the policy, not the parameter.
+  - README.md has no `process_row` and no `item` parameter.
+  - docs/brainstorm_result.md only shows `process_row()` with no arguments
+  (lines 170 and 175), so nothing there needed aligning.
+
+  **Decision for you:** the "Borrowing" paragraph just below the table (lines
+  ~652–657) still says "If that makes `process_row` awkward as a method, make it
+  a free function taking `&mut PaymentsEngine<S>`". The sample now shows that
+  fallback already in place, so the "if" reads as stale. Rewording it is outside
+  this rename, so I left it. Should I reword it?
+
+  **Skill checklists:** I checked clean-code naming (the parameter now has the
+  domain name), DRY and docs consistency. Nothing fails. The DDD checklist
+  doesn't apply, since no domain code changed.
+
+⏺ The plan's step 9 sample now matches src/pipeline.rs exactly. This was a
+  docs-only change, so no code changed and no tests were run.
+
+  - Code sample (lines 634–637): the parameter is now parsed_row instead of
+    item. Copying the real signature changed two more things:
+    - process_row is an associated function that takes engine: &mut 
+      PaymentsEngine<S>, not a &mut self method.
+    - It returns ReadError, not PipelineError.
+  - Prose and table (lines 641–646): "per item" is now "for each parsed_row",
+    and the policy table's Item column is now `parsed_row`.
+  - README and brainstorm doc: neither shows the parameter, so nothing needed
+    changing there.
+
+  The "Borrowing" paragraph just below the table (around lines 652–657) is now
+  stale. It still says "if that makes process_row awkward as a method, make it a
+  free function", but the sample now shows that is what was done. Should
+  gw-tech-lead reword it to describe the current design?
+
+✻ Brewed for 3s · done 5:40 PM
+
+⏺ Agent "Align plan step 9 parameter name" finished · 28s
+
+※ recap: The payments engine is built and reviewed, with Handler renamed to PaymentProcessingPipeline and docs updated to match. Next: should gw-tech-lead reword the plan's now-stale step 9 "Borrowing" paragraph?
+❯ why @src/domain/error.rs are not in main @src/errors.rs  ?                    
+  ⎿  Read src/domain/error.rs (46 lines)
+  ⎿  Read src/errors.rs (32 lines)
+
+⏺ Because they belong to different layers. domain/error.rs holds errors that
+  only the business rules produce. src/errors.rs holds I/O errors from the
+  reader, the writer and the pipeline around the domain. Plan step 6 makes this
+  split on purpose: "TxError stays in domain/error.rs, because only the domain
+  produces it."
+
+  The rule is that the domain depends on nothing outside itself. domain/ (the
+  engine, accounts, amounts and their errors) imports nothing from input/,
+  output/, pipeline.rs or errors.rs. So the domain compiles and is tested
+  without CSV, files or std::io. You could also move it into its own crate later
+  without untangling anything.
+
+  Moving TxError into src/errors.rs would break that rule. engine.rs would then
+  import crate::errors::TxError, so the domain would depend on a module that
+  sits next to io::Error. And errors.rs would need domain types like ClientId,
+  TxId, DepositState and DisputeAction to define it. The two layers would import
+  each other. Rust allows that between modules, but there would no longer be a
+  clear inner and outer layer.
+
+  The two files also hold different kinds of failure:
+
+  ┌─────────────────┬────────────────────┬──────────────────────────────────┐
+  │      File       │       Errors       │           What happens           │
+  ├─────────────────┼────────────────────┼──────────────────────────────────┤
+  │                 │                    │ A business rule refused one      │
+  │ domain/error.rs │ TxError,           │ transaction or amount. It is     │
+  │                 │ TxAmountError      │ logged at info and the run       │
+  │                 │                    │ continues.                       │
+  ├─────────────────┼────────────────────┼──────────────────────────────────┤
+  │                 │ ReadError,         │ The input or output side failed. │
+  │ errors.rs       │ WriteError,        │  BadRow is logged and the run    │
+  │                 │ PipelineError      │ continues; Io stops the run.     │
+  └─────────────────┴────────────────────┴──────────────────────────────────┘
+
+  This is also why PipelineError has no TxError variant. A rejected transaction
+  never stops the run, so it never has to travel up to the caller.
+
+  One real problem: the two names are nearly identical. It's easy to confuse
+  error.rs with errors.rs. If you want them easier to tell apart, I could have
+  gw-tech-lead rename src/errors.rs to src/pipeline_errors.rs, or move those
+  errors into src/pipeline.rs, which already defines the reader and writer
+  traits they belong to. Want either?
+
+✻ Worked for 26m 23s · done 6:03 PM
+
+❯ ok, than create errors.rs in intput and extract RowError from csv_row         
+
+⏺ gw-tech-lead(Move RowError into input/errors.rs)
+  ⎿  Backgrounded agent (↓ to manage · ctrl+o to expand)
+
+⏺ gw-tech-lead is moving RowError out of csv_row.rs into a new file,
+  src/input/errors.rs. Its visibility stays the same, and the plan, README and
+  brainstorm doc will be updated to say where it now lives. src/domain/error.rs
+  and src/errors.rs aren't touched. I'll report back with the check results when
+  it's done.
+
+✻ Cogitated for 10s · done 6:04 PM
+
+› Message from gw-tech-lead
+  I moved `RowError` into the new file `src/input/errors.rs`. Build, tests,
+  clippy and the format check all pass.
+
+  **Code changes**
+  - **`src/input/errors.rs` (new):** holds `RowError` with its derives,
+  `#[error]` messages and visibility unchanged. It never had doc comments. The
+  three imports only it used came with it: `ParseIntError`, `thiserror::Error`
+  and `TxAmountError`.
+  - **`src/input/mod.rs`:** added a private `mod errors;`. `RowError` stays
+  `pub` inside a private module, as it was in `csv_row`, so it still can't be
+  used outside `input`.
+  - **`src/input/csv_row.rs`:** the enum and those three imports are gone, and
+  it now imports `crate::input::errors::RowError`. All four unit tests check
+  `TryFrom<CsvRow>`, so they stayed. Their module now imports `TxAmountError`
+  itself, because `use super::*` no longer brings it in.
+  - **`src/input/csv_parse.rs`:** the import is split into `csv_row::CsvRow` and
+  `errors::RowError`.
+
+  The integration tests never used `RowError`, so nothing changed there.
+
+  **Doc changes (`docs/impl_plan.md`)**
+  - Step overview table, row 5: now says "`CsvRow` → `Transaction`, `RowError`"
+  and lists both files, `input/csv_row.rs` and `input/errors.rs`.
+  - Step 1 module tree: `errors.rs` added to the `input/{...}` list. "Two files
+  are not listed in BR §7" is now "Three files", with a bullet for
+  `input/errors.rs` that points to step 5.
+  - Step 5: new `### input/errors.rs` heading before the "`RowError` (thiserror)
+  lists why a row is bad" paragraph.
+  - Step 6 "Two error types stay elsewhere": now says `RowError` stays in
+  `input/errors.rs`.
+
+  **Docs left alone**
+  - `README.md`: its source layout block shows only `input/  CSV row parsing and
+  readers` and lists no input files.
+  - `docs/brainstorm_result.md`: it never says where `RowError` goes. Its tree
+  shows only `csv_row.rs  // CsvRow + TryFrom<CsvRow> for Transaction`.
+  - `src/domain/error.rs` and `src/errors.rs` are unchanged. No "Known
+  limitations" section was added.
+
+  **Checks**
+  - I ran `rustfmt --edition 2024` on the four touched `.rs` files only.
+  - `cargo build`: ok.
+  - `cargo test`: 52 unit + 8 CLI + 1 embedding tests passed, 0 failed.
+  - `cargo clippy --all-targets -- -D warnings`: no warnings.
+  - `cargo fmt --check`: clean.
+  - `src/domain/engine.rs` still shows as modified, but that change was in the
+  working tree before I started and I didn't touch it. Nothing was committed.
+
+  **Skill checklists**
+  - **DDD:** the input layer keeps its own error type, and the readers turn it
+  into `ReadError::BadRow` where it leaves the module. One term per concept, and
+  the context stays as it was. Pass.
+  - **Clean Code:** a reader can follow the change locally, and the imports in
+  `csv_row.rs` are now only the ones it uses. The tests still cover the
+  conversion. Pass.
+  - **Pragmatic Programmer:** each error type has one home per layer, and the
+  docs match the code. Checks were run, not assumed. Pass.
+
+  No item fails.
+
+  Files changed:
+  - /Users/whale/.herdr/worktrees/rust-csv-task/impl-plan-v0/src/input/errors.rs
+  (new)
+  - /Users/whale/.herdr/worktrees/rust-csv-task/impl-plan-v0/src/input/mod.rs
+  -
+  /Users/whale/.herdr/worktrees/rust-csv-task/impl-plan-v0/src/input/csv_row.rs
+  - /Users/whale/.herdr/worktrees/rust-csv-task/impl-plan-v0/src/input/csv_parse
+  .rs
+  - /Users/whale/.herdr/worktrees/rust-csv-task/impl-plan-v0/docs/impl_plan.md
+
+⏺ RowError now lives in its own file, src/input/errors.rs. Build, tests (52
+  unit, 8 CLI, 1 embedding), clippy and fmt all pass. Nothing is committed.
+
+  - src/input/errors.rs (new): holds RowError exactly as it was, and its
+    visibility didn't change. It is pub inside a private mod errors, so it still
+    can't be used outside input.
+  - csv_row.rs: the enum and the imports only it needed are gone, and it now
+    imports RowError from the new file. Its four tests stayed because they test
+    the row conversion.
+  - csv_parse.rs: only its import changed.
+  - docs/impl_plan.md: the step table, the step 1 module tree, step 5 and step 6
+    now say RowError is in input/errors.rs.
+  - Unchanged:
+    - The README lists no files under input/.
+    - The brainstorm doc never said where RowError lives.
+    - Your own edit to src/domain/engine.rs was left untouched.
+
+✻ Baked for 4s · done 6:05 PM
+
+⏺ Agent "Move RowError into input/errors.rs" finished · 50s
+
+※ recap: The payments engine plan is implemented and has been through all three review rounds, and I've finished your follow-up cleanups, ending with moving RowError into input/errors.rs. Next: decide whether to reword the stale "Borrowing" paragraph in plan step 9.
+
+❯ Fix this assumption:                                                          
+  The type column is lowercase only, as in the spec's examples. Deposit is a    
+  bad row                                                                       
+    and is logged, so a mistake is visible rather than silently guessed.        
+                                                                                
+  other cases should also be possible like Deposit or DEPOSIT, just read it and 
+  lowercae it than to checks,                                                   
+  is it clear or needs some extra explanation ?                                 
+  ⎿  Found 3 new diagnostic issues in 1 file (ctrl+o to expand)
+
+  Ran 1 shell command (ctrl+o to expand)
+
+⏺ gw-tech-lead(Accept any case in the type column)
+  ⎿  Backgrounded agent (↓ to manage · ctrl+o to expand)
+
+⏺ Your request is clear, so I've sent it to gw-tech-lead. All five types will be
+  accepted in any case, such as Deposit, DEPOSIT or dEpOsIt.
+
+  I changed one detail in how it's done. Instead of lowercasing the text, it
+  compares with eq_ignore_ascii_case. For these English keywords the result is
+  the same as lowercasing and then checking. But to_lowercase() allocates a new
+  String for every row, and the row parsing was written to avoid any allocation
+  per row.
+
+  The tests and docs change too:
+  - Deposit,1,9,1 is currently in bad_rows.csv as a bad row. It becomes valid,
+    so that sample's expected output will be worked out again by hand.
+  - Mixed-case rows get unit tests and sample data.
+  - Decision 4 in the plan and the README assumption will be rewritten.
+
+  The crate still builds after your rename of the reader files. I told
+  gw-tech-lead to leave your in-progress edits alone. I'll report back when it's
+  done.
+
+✻ Cogitated for 22s · done 8:30 PM
+
+› Message from gw-tech-lead
+  The CSV `type` column is now matched case-insensitively for all five types.
+  `deposit`, `Deposit`, `DEPOSIT`, `dEpOsIt` and so on are accepted. Any other
+  word is still `RowError::UnknownType`, and the error keeps the original text
+  (trimmed). Build, all tests, clippy with `-D warnings` and both format checks
+  pass. Nothing was committed.
+
+  **Code: `/Users/whale/.herdr/worktrees/rust-csv-task/impl-plan-v0/src/input/cs
+  v_row.rs`**
+  - In `TryFrom<CsvRow<'_>> for Transaction`, the match on `row.tx_type.trim()`
+  now uses guards like `tx_type if tx_type.eq_ignore_ascii_case("deposit") =>
+  ...` for each of the five names. This doesn't allocate, so rows still parse
+  without per-row allocation. The catch-all arm still returns
+  `UnknownType(unknown_type.to_string())`.
+  - I added a blank line before the multi-line `let transaction = match ...`, as
+  the style rules require.
+  - Unit tests: I replaced `type_is_lowercase_only` with two tests:
+    - `type_matches_in_any_case`: `Deposit`, `DEPOSIT`, `WITHDRAWAL`, `dIsPuTe`,
+  `Resolve` and `ChargeBack` each convert to the right variant.
+    - `unknown_type_is_rejected_with_its_original_text`: `Refund` gives
+  `UnknownType("Refund")`.
+
+  **Test data**
+  - `/Users/whale/.herdr/worktrees/rust-csv-task/impl-plan-v0/tests/data/bad_row
+  s.csv`: removed the row `Deposit,1,9,1`. `bad_rows.expected.csv` stays as it
+  is (`1,12.5,0,12.5,false`), because only tx 1 (10) and tx 10 (2.5) are valid.
+  The row `refund,1,2,5` still covers an unknown type.
+  - New pair `/Users/whale/.herdr/worktrees/rust-csv-task/impl-plan-v0/tests/dat
+  a/type_case.csv` and `type_case.expected.csv`. The directory loop in
+  `tests/cli.rs` picks it up in both modes. The input rows are `DEPOSIT,3,8,5`,
+  ` Deposit ,3,9,2`, `Withdrawal,3,10,1.5`, `Dispute,3,8`, `ReSoLvE,3,8`,
+  `dIsPuTe,3,9`, `ChargeBack,3,9`.
+  - I worked out the expected result by hand: 5 + 2 − 1.5 = 5.5. Disputing tx 8
+  and then resolving it brings available back to 5.5. Disputing tx 9 holds 2,
+  and the chargeback removes it and locks the account. The output row is
+  `3,3.5,0,3.5,true`. If any one of these rows were rejected, the output would
+  be different.
+
+  **Docs**
+  - `/Users/whale/.herdr/worktrees/rust-csv-task/impl-plan-v0/README.md`: the
+  assumption now says "**The `type` column is matched case-insensitively.**
+  `deposit`, `Deposit` and `DEPOSIT` are all accepted. Any other word is a bad
+  row and is logged." The Testing section doesn't list the sample files, so I
+  left it alone.
+  -
+  `/Users/whale/.herdr/worktrees/rust-csv-task/impl-plan-v0/docs/impl_plan.md`:
+    - Step 5 now says the type is matched in any case with
+  `eq_ignore_ascii_case`, so no row allocates.
+    - Step 5's test list now has the case variants and the unknown-word test.
+    - The sample table has a new `type_case` row.
+    - Decision 4 is rewritten to the case-insensitive rule.
+  - `docs/brainstorm_result.md` never says lowercase-only, so it is unchanged.
+
+  **Checks**
+  - `cargo build`: ok.
+  - `cargo test`: 44 unit, 8 CLI and 1 embedding test, all passing.
+  - `cargo clippy --all-targets -- -D warnings`: clean.
+  - `rustfmt --edition 2024 --check` on `csv_row.rs` and `cargo fmt --check` on
+  the whole crate: both clean.
+  - `cargo run -- tests/data/type_case.csv` prints the expected row.
+
+  `src/domain/engine.rs` had no uncommitted changes, and I touched nothing
+  outside the files listed above.
+
+  **Skill checklists:** all items pass.
+  - Clean Code: the change is local, the tests protect the new rule, and the
+  checks were run.
+  - Pragmatic Programmer: the type names are defined in one place, and the
+  expected output was worked out by hand rather than generated.
+  - DDD: the change stays in the input module, and the domain `Transaction` is
+  untouched.
+
+  Ran 1 shell command (ctrl+o to expand)
+
+⏺ Agent "Accept any case in the type column" finished · 1m 20s
+
+  Ran 1 shell command (ctrl+o to expand)
+
+⏺ Any case is now accepted in the type column: deposit, Deposit, DEPOSIT,
+  dEpOsIt, and the same for all five types. A word that isn't one of the types
+  is still a bad row, and the error shows the text as it was written. Build,
+  tests (44 unit, 8 CLI, 1 embedding), clippy and fmt all pass. Nothing is
+  committed.
+
+  - Code: in src/input/csv_row.rs, each type is now compared with
+    eq_ignore_ascii_case, so rows are still parsed without allocating.
+  - Unit tests: type_is_lowercase_only is replaced by two tests:
+    - type_matches_in_any_case covers Deposit, DEPOSIT, WITHDRAWAL, dIsPuTe,
+      Resolve and ChargeBack.
+    - unknown_type_is_rejected_with_its_original_text checks that Refund gives
+      UnknownType("Refund").
+  - Sample data:
+    - Deposit,1,9,1 was removed from bad_rows.csv. Its expected output,
+      1,12.5,0,12.5,false, didn't change.
+    - There is a new type_case pair that covers all five types in mixed case. I
+      checked its expected row, 3,3.5,0,3.5,true, by hand:
+      i. The deposits and the withdrawal leave available at 5 + 2 − 1.5 = 5.5.
+      ii. Disputing tx 8 and then resolving it returns available to 5.5.
+      iii. Disputing tx 9 holds 2. The chargeback then removes it and locks the
+           account, so available and total are 3.5.
+  - Docs: the README assumption now says the type is matched case-insensitively.
+    In the plan, step 5, its test list, the sample table and decision 4 are
+    updated.
+
+  The unit test count went from 52 to 44 because of your own commit 9731cdc 
+  simplify tests, which brought it from 52 to 43. This change added one more.
+
+✻ Cooked for 2h 27m 0s · done 8:31 PM
+
+❯ now remove the two-pass mode, I think for this task it is not needed, I will  
+  keep it on the other branch for futher discussion, wdyt ?                     
+
+⏺ I agree with removing it. Four reasons:
+
+  - The task doesn't ask for it. The spec wants one CLI form, cargo run -- 
+    transactions.csv. A second mode is extra code, tests and docs for a reviewer
+    to read without making the core any more correct.
+  - It's where the bugs have been. Two of the review findings came from two-pass
+    mode: the pipe/FIFO issue, and the still-open Major about the stdin read
+    position on macOS. Removing the mode resolves that Major without writing a
+    fix.
+  - It touches many files:
+    - csv_file_optimized_reader.rs, MemoryStore::only and its filter;
+    - --mode and ProcessingMode in main.rs;
+    - the CLI tests that run every sample twice, plus the two /dev/stdin tests;
+    - the README sections on two-pass and efficiency, and large parts of the
+      plan.
+  - What it costs: the README loses a concrete answer to "what if the deposit
+    store grows huge". Reviewers do look at efficiency. You can keep that answer
+    as a short paragraph under possible extensions, saying a two-pass filter
+    would keep only disputed deposits, with a pointer to your branch.
+
+  I'd keep the TxStore trait. It's the seam for a disk-backed store or a
+  filtered one later, and it costs very little. Only the "a store may decide not
+  to keep the deposit" line in its doc comment would go, since nothing would
+  use that any more.
+
+  Before I start, one thing about your branch. HEAD (8237be6) has the two-pass
+  code, but the case-insensitive type change isn't committed yet. If you want
+  that change on the branch too, commit it first and then create the branch.
+  Should I go ahead once you've done that, or should gw-tech-lead do the removal
+  now in this working tree?
+
+✻ Baked for 12s · done 8:35 PM
+
+❯ >I'd keep the TxStore trait. It's the seam for a disk-backed store or a       
+  filtered one later, and it costs very little.                                 
+  ->yes keep it                                                                 
+                                                                                
+  > What it costs: the README loses a concrete answer to "what if the deposit   
+  store grows huge". Reviewers do look at efficiency. You can keep that answer  
+  as a short paragraph under possible extensions, saying a two-pass filter      
+  would keep only disputed deposits, with a pointer to your branch.             
+  -> add info into the readme about possible optmizations and briefly tell      
+  about two pass mode, mention that it is on the                                
+  basic-and-two-pass-optimization-modes branch                                  
+                                                                                
+  do it with gw-tech-lead subagent                                              
+
+  Ran 1 shell command (ctrl+o to expand)
+
+⏺ gw-tech-lead(Remove two-pass mode)  ⎿  Backgrounded agent (↓ to manage · ctrl+o to expand)
+
+⏺ gw-tech-lead is removing two-pass mode. Your working tree is clean at 4ba43d2,
+  and the basic-and-two-pass-optimization-modes branch exists, so nothing is
+  lost.
+
+  What it will do:
+  - Remove the file reader, --mode and ProcessingMode, the MemoryStore::only
+    filter, the tests that only cover two-pass, and any code left unused after
+    that.
+  - Keep the TxStore trait, the engine, the pipeline, the stream reader and the
+    writer.
+  - README: drop the two-pass mentions and add a short "Possible optimizations"
+    section. It explains the two-pass idea, says it needs a regular file, and
+    points to the basic-and-two-pass-optimization-modes branch. The Known
+    limitations section stays for you to write.
+  - Plan: updated to match what is built.
+
+  I'll report back when it's done.
+
+✻ Cooked for 22s · done 8:40 PM
+
+› Message from gw-tech-lead
+  I removed the two-pass mode. The CLI now takes one input path and runs the
+  stream reader with `MemoryStore::default()`. Build, tests, clippy and the
+  format check all pass. Nothing is committed, and the
+  `basic-and-two-pass-optimization-modes` branch is untouched.
+
+  **Checks**
+  - `cargo build`: passes.
+  - `cargo test`: 47 tests pass (41 unit, 5 CLI, 1 embedding).
+  - `cargo clippy --all-targets -- -D warnings`: clean.
+  - Formatting: I ran `rustfmt --edition 2024` on the touched Rust files only,
+  and `cargo fmt --check` passes.
+  - `cargo run -- tests/data/spec_example.csv` prints the expected two accounts
+  and exits with 0.
+  - `cargo run -- tests/data/missing.csv` prints "Error: cannot open
+  tests/data/missing.csv … No such file or directory" and exits with 1.
+  - The old `--mode two-pass` flag is now rejected by clap with "unexpected
+  argument" and exit code 2.
+
+  **Code changes**
+  - `/Users/whale/.herdr/worktrees/rust-csv-task/impl-plan-v0/src/input/csv_file
+  _optimized_reader.rs`: deleted with `git rm`, which removes
+  `FileOptimizedCsvReader`, `fetch_disputed_ids`, the rewind/`Seek` logic and
+  its test.
+  - `/Users/whale/.herdr/worktrees/rust-csv-task/impl-plan-v0/src/input/mod.rs`
+  and `/Users/whale/.herdr/worktrees/rust-csv-task/impl-plan-v0/src/lib.rs`:
+  dropped the mod line and the crate-root re-export.
+  - `/Users/whale/.herdr/worktrees/rust-csv-task/impl-plan-v0/src/main.rs`:
+  removed `--mode` and `ProcessingMode`. It keeps the "cannot open <path>"
+  context, and the tracing setup is unchanged (stderr, default warn,
+  `with_ansi(false)`).
+  - `/Users/whale/.herdr/worktrees/rust-csv-task/impl-plan-v0/src/storage/memory
+  _store.rs`: removed `kept_tx_ids`, `MemoryStore::only` and the filter test. It
+  keeps every deposit and still rejects duplicate IDs.
+  - `/Users/whale/.herdr/worktrees/rust-csv-task/impl-plan-v0/src/domain/tx_stor
+  e.rs`: dropped the doc sentence saying a store may skip a deposit. The trait
+  is unchanged. The engine had no comment that existed only because of
+  filtering, so it is untouched.
+  - `/Users/whale/.herdr/worktrees/rust-csv-task/impl-plan-v0/tests/cli.rs`:
+    - The sample loop now runs each file once, without `--mode`.
+    - Removed: the `/dev/stdin` two-pass tests, the unknown `--mode` case, the
+  "default mode" test (a duplicate of the sample loop), and the
+  `assert_spec_example_output` helper that only those tests used.
+    - Kept: the header-only test, the bad_rows test with its ANSI check, the
+  missing-file test, and the no-arguments test (renamed to
+  `no_arguments_exit_with_an_error`).
+
+  **Judgment calls**
+  1. I also deleted the `store_without_filter_keeps_every_deposit` test. Without
+  the filter it only checks that a `HashMap` stores values. The duplicate-ID
+  test and every engine dispute test already show that `get_mut` finds an
+  inserted deposit.
+  2. I kept `src/input/csv_parse.rs` (`CsvTransactions`) as its own module. It
+  is still used, by the stream reader, so it isn't dead. Folding it into
+  `csv_generic_stream_reader.rs` would be a restructure outside this task.
+  3. The tracked `README.md` had no Efficiency section: the user's "fix readme"
+  commit 8237be6 removed it, along with the memory figures. That left "###
+  Concurrent streams" nested under the withdrawal-dispute section, with a
+  dangling "memory figures above". To keep the memory figures as asked, I added
+  back a short `## Efficiency` section with only the accounts and deposits
+  figures and no two-pass text. The private `docs-prv/README_extended.md` still
+  has the old two-pass text, and I didn't touch it because it is gitignored. The
+  user may want to check this choice.
+
+  **Docs**
+  - `/Users/whale/.herdr/worktrees/rust-csv-task/impl-plan-v0/README.md`:
+    - The Readers bullet no longer says "in `basic` mode", and the Testing list
+  no longer says "in both modes".
+    - Added `## Efficiency` with the memory figures. Under it, the existing
+  "Concurrent streams" subsection is followed by a new "Possible optimizations"
+  with two bullets:
+      - **Two-pass mode:** the first pass collects the disputed IDs, and the
+  second keeps only those deposits. It needs a regular file and is implemented
+  on the branch.
+      - **Disk-backed `TxStore`:** the engine stays the same because it only
+  uses the trait.
+    - No "Known limitations" section was added.
+  -
+  `/Users/whale/.herdr/worktrees/rust-csv-task/impl-plan-v0/docs/impl_plan.md`:
+  removed two-pass from:
+    - the step table and module tree;
+    - the `csv_parse.rs` note ("both readers share");
+    - step 3 (filter doc sentence, the "engine must not rely on get_mut"
+  paragraph, the `only` and `kept_tx_ids` struct, the filter tests);
+    - step 7 (now "CSV reader"; the file-reader subsection and test are gone);
+    - step 10 (`CliArgs` without mode, the two-branch text, the two-pass manual
+  check);
+    - step 11 (CLI test bullets) and the README-check notes;
+    - step 6 wording: "The reader turns it into…".
+
+    The Deferred list now says two-pass was built and moved to the branch, next
+  to the proptest item.
+  - `/Users/whale/.herdr/worktrees/rust-csv-task/impl-plan-v0/docs/brainstorm_re
+  sult.md`: I added a two-line note under the intro saying two-pass and `--mode`
+  moved to the branch. The rest is left as the historical brainstorm.
+
+  **Leftover grep** (outside `target/` and `.git/`; private `docs-prv/` not
+  counted): there are no hits for `two-pass`, `two_pass`, `TwoPass`,
+  `ProcessingMode`, `FileOptimized`, `kept_tx_ids`, `fetch_disputed_ids` or
+  `--mode` in `src/` or `tests/`. These hits are kept on purpose:
+  - `README.md:144,148`: the new two-pass bullet in Possible optimizations,
+  which names the branch.
+  - `docs/impl_plan.md:793-795`: the Deferred entry, which names `--mode
+  two-pass` and the branch.
+  - `docs/brainstorm_result.md:6-7`: the new note.
+  - `docs/brainstorm_result.md`: about 15 other historical hits (lines 121-327),
+  unchanged.
+  - `docs-prv/README_extended.md`: still has the old two-pass text, untouched as
+  noted above.
+
+  **Skill checklists**
+  - Domain-driven design: `TxStore` stays the repository-style trait for the
+  deposit store, the engine is untouched, and no other bounded context is
+  involved.
+  - Clean code: no dead code is left (clippy is clean), and the test names state
+  the behaviour they protect.
+  - Pragmatic programmer: the plan, README and code now agree. The two-pass
+  design is described once in the plan's Deferred list and once in the README,
+  both pointing to the branch. All checks were run.
+  - No checklist item fails.
+
+⏺ This session is on auto, which now autocompacts near 400k tokens 
+  instead of 1m to lower the cost of long sessions. To opt out, run 
+  /autocompact 1m.
+
+⏺ Two-pass mode is removed. The CLI now takes one input path and reads it with
+  the stream reader and MemoryStore::default(). Nothing is committed, and the
+  basic-and-two-pass-optimization-modes branch wasn't touched.
+
+  Checks: build, tests (41 unit, 5 CLI, 1 embedding), clippy and fmt all pass.
+  Running the binary:
+  - spec_example.csv prints the expected two accounts and exits with 0.
+  - A missing file prints "cannot open …" and exits with 1.
+  - --mode two-pass is now rejected with "unexpected argument" and exit code 2.
+
+  Code:
+  - Deleted csv_file_optimized_reader.rs, along with its mod line and re-export.
+  - Removed --mode and ProcessingMode from main.rs. The logging setup is
+    unchanged.
+  - MemoryStore no longer has kept_tx_ids or only(). It keeps every deposit and
+    still rejects duplicate IDs.
+  - Removed the TxStore doc sentence saying a store may skip a deposit. The
+    trait itself is unchanged.
+  - tests/cli.rs now runs each sample once. Kept: header-only, bad_rows with the
+    ANSI check, missing file, and no arguments.
+
+  Two judgment calls you may want to check:
+  1. The README had no Efficiency section any more. Your commit 8237be6 fix 
+     readme had removed it, along with the memory figures. That left "Concurrent
+     streams" sitting under the withdrawal-dispute section, and it still
+     referred to "the memory figures above". gw-tech-lead added back a short ## 
+     Efficiency section containing:
+     - the memory figures for accounts and stored deposits (with no two-pass
+       text);
+     - the existing "Concurrent streams" subsection;
+     - a new "Possible optimizations" subsection with two bullets:
+       - two-pass mode, which needs a regular file and is on the
+         basic-and-two-pass-optimization-modes branch;
+       - a disk-backed TxStore.
+
+     If you removed that section on purpose, tell me what to change.
+  2. It deleted store_without_filter_keeps_every_deposit. Without the filter,
+     that test only showed that a HashMap keeps what you put in it. The
+     duplicate-ID test and the engine's dispute tests already cover storing and
+     finding deposits.
+
+  Docs:
+  - docs/impl_plan.md no longer describes two-pass. Its Deferred list says it
+    was built and moved to the branch.
+  - docs/brainstorm_result.md has a two-line note saying two-pass moved to the
+    branch. The rest of it is unchanged, as history.
+
+  docs-prv/README_extended.md still contains the old two-pass text. It's
+  gitignored, so it wasn't touched.
+
+✻ Cooked for 8s · done 8:43 PM
+
+⏺ Agent "Remove two-pass mode" finished · 2m 49s
+
+❯ I reversed the changes to impl_plan.md they should stay same as               
+  briainstorming to document the intiaial ideas, just leaving it here for       
+  consistency                                                                   
+
+  Ran 2 shell commands, wrote 1 memory (ctrl+o to expand)
+
+⏺ Understood. I saved a note: from now on, when I hand a change to gw-tech-lead,
+  I'll tell it to leave docs/impl_plan.md and docs/brainstorm_result.md alone
+  and update only the code, tests and README.
+
+  Two things in docs/ for you to check:
+  - docs/brainstorm_result.md still has the 3-line note gw-tech-lead added about
+    two-pass moving to the branch. By your rule, that note should go too.
+    Should gw-tech-lead remove it?
+  - docs/impl_plan.md still differs from the last commit, 4ba43d2 (30 lines
+    added, 80 deleted across the two docs). If you meant to restore it to that
+    commit exactly, the revert may be incomplete. If you restored it to an
+    earlier version on purpose, ignore this.
+
+✻ Worked for 8m 16s · done 8:48 PM
+
+※ recap: The payments engine from the plan is built and reviewed, and two-pass mode is now removed (it lives on its branch). Next, tell me whether to drop the two-pass note from brainstorm_result.md and whether impl_plan.md's revert is complete.
