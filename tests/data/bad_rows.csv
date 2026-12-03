@@ -8,7 +8,6 @@ deposit,1,6,0
 withdrawal,1,7,-1
 this is not a csv row
 deposit,1,8,abc
-Deposit,1,9,1
 deposit,2,11,-5
 deposit,1,12,10,25
 deposit,1,10,2.5

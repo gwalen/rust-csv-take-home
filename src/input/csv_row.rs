@@ -21,20 +21,27 @@ impl TryFrom<CsvRow<'_>> for Transaction {
     fn try_from(row: CsvRow<'_>) -> Result<Self, Self::Error> {
         let client = ClientId(row.client.trim().parse().map_err(RowError::InvalidClient)?);
         let tx = TxId(row.tx.trim().parse().map_err(RowError::InvalidTx)?);
+
         let transaction = match row.tx_type.trim() {
-            "deposit" => Transaction::Deposit {
+            tx_type if tx_type.eq_ignore_ascii_case("deposit") => Transaction::Deposit {
                 client,
                 tx,
                 amount: parse_tx_amount(row.amount)?,
             },
-            "withdrawal" => Transaction::Withdrawal {
+            tx_type if tx_type.eq_ignore_ascii_case("withdrawal") => Transaction::Withdrawal {
                 client,
                 tx,
                 amount: parse_tx_amount(row.amount)?,
             },
-            "dispute" => Transaction::Dispute { client, tx },
-            "resolve" => Transaction::Resolve { client, tx },
-            "chargeback" => Transaction::Chargeback { client, tx },
+            tx_type if tx_type.eq_ignore_ascii_case("dispute") => {
+                Transaction::Dispute { client, tx }
+            }
+            tx_type if tx_type.eq_ignore_ascii_case("resolve") => {
+                Transaction::Resolve { client, tx }
+            }
+            tx_type if tx_type.eq_ignore_ascii_case("chargeback") => {
+                Transaction::Chargeback { client, tx }
+            }
             unknown_type => return Err(RowError::UnknownType(unknown_type.to_string())),
         };
 
@@ -102,12 +109,33 @@ mod tests {
     }
 
     #[test]
-    fn type_is_lowercase_only() {
-        let transaction = Transaction::try_from(create_row("Deposit", Some("1")));
+    fn type_matches_in_any_case() {
+        let client = ClientId(1);
+        let tx = TxId(7);
+        let amount = "2.5".parse().unwrap();
+
+        let expected_conversions = [
+            ("Deposit", Transaction::Deposit { client, tx, amount }),
+            ("DEPOSIT", Transaction::Deposit { client, tx, amount }),
+            ("WITHDRAWAL", Transaction::Withdrawal { client, tx, amount }),
+            ("dIsPuTe", Transaction::Dispute { client, tx }),
+            ("Resolve", Transaction::Resolve { client, tx }),
+            ("ChargeBack", Transaction::Chargeback { client, tx }),
+        ];
+
+        for (tx_type, expected_transaction) in expected_conversions {
+            let transaction = Transaction::try_from(create_row(tx_type, Some("2.5")));
+            assert_eq!(transaction, Ok(expected_transaction));
+        }
+    }
+
+    #[test]
+    fn unknown_type_is_rejected_with_its_original_text() {
+        let transaction = Transaction::try_from(create_row("Refund", Some("1")));
 
         assert_eq!(
             transaction,
-            Err(RowError::UnknownType("Deposit".to_string()))
+            Err(RowError::UnknownType("Refund".to_string()))
         );
     }
 }

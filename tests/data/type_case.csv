@@ -1,0 +1,8 @@
+type,client,tx,amount
+DEPOSIT,3,8,5
+ Deposit ,3,9,2
+Withdrawal,3,10,1.5
+Dispute,3,8
+ReSoLvE,3,8
+dIsPuTe,3,9
+ChargeBack,3,9

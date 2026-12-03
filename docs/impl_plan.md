@@ -427,7 +427,8 @@ The fields are untrimmed text borrowed from the reader's record, so no row alloc
 still maps them to columns by header name. `TryFrom` trims each field, then parses it:
 
 - `client` and `tx` as `u16` and `u32`;
-- `type` by matching the lowercase names (decision 4);
+- `type` by matching the names in any case, with `eq_ignore_ascii_case`, so no row
+  allocates (decision 4);
 - `amount` with `TxAmount`'s `FromStr`, only for deposits and withdrawals. For dispute,
   resolve and chargeback the amount text is dropped without being parsed (BR §3), so
   `dispute,1,1,abc` is a plain dispute.
@@ -459,7 +460,9 @@ the reader. The amount rules themselves are tested on `TxAmount` in step 1.
   converts to a plain `Dispute`;
 - a deposit without an amount and a withdrawal with a blank one → `MissingAmount`;
 - a deposit of `-1` → `InvalidAmount(NonPositive)`;
-- `Deposit` (capitalized) → `UnknownType` (decision 4).
+- `Deposit`, `DEPOSIT`, `ChargeBack` and other case variants convert to the matching variant
+  (decision 4);
+- an unknown word → `UnknownType`, holding the original text.
 
 Commit point: "Add CSV row conversion".
 
@@ -743,6 +746,7 @@ independent check; generating them from the program would prove nothing.
 | `insufficient_funds`       | A failed withdrawal leaves the balance unchanged              |
 | `bad_rows`                 | Unknown type, missing amount, 5 decimal places, zero and negative amounts, a garbage line, a row with more fields than the header |
 | `precision_and_whitespace` | Amounts with 0–4 decimal places, extra spaces, missing trailing amount column |
+| `type_case`                | All five types in mixed and upper case                        |
 | `mixed_clients`            | A few clients interleaved out of order, around 30 rows        |
 | `header_only`              | No transactions: the output is the header line alone          |
 
@@ -829,8 +833,8 @@ this plan.
    only on request. This doesn't affect scoring, because logs go to stderr.
 
 4. **Case of the `type` column.**
-   **Decision:** accept lowercase only, as in the task's examples. `Deposit` becomes a bad row
-   and is logged, so a mistake is visible rather than silently guessed.
+   **Decision:** match it case-insensitively. `deposit`, `Deposit` and `DEPOSIT` are all
+   accepted. Any other word is a bad row and is logged.
 
 These four are not in the README yet. Step 11 adds decisions 1, 2 and 4 to its Assumptions
 section, and decision 3 to Usage.

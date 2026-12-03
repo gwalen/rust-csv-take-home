@@ -87,8 +87,8 @@ Any dispute, resolve or chargeback that doesn't fit the current state is ignored
   and that deposit already created the account.
 - **Trailing zeros don't count as decimal places.** `1.00000` is accepted as `1`, because the
   value is exact. `1.00001` is rejected.
-- **The `type` column is lowercase only**, as in the spec's examples. `Deposit` is a bad row
-  and is logged, so a mistake is visible rather than silently guessed.
+- **The `type` column is matched case-insensitively.** `deposit`, `Deposit` and `DEPOSIT` are
+  all accepted. Any other word is a bad row and is logged.
 - **An amount on a dispute, resolve or chargeback row is ignored.** The row is processed
   normally, as if the amount column were empty, even when the amount isn't a number.
 - **Transaction IDs are unique**, as the spec promises
