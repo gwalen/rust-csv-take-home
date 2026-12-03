@@ -1,4 +1,4 @@
-# Toy payments engine
+# Payments Pipeline
 
 Reads a CSV of transactions, applies them to client accounts (deposits, withdrawals,
 disputes, resolves and chargebacks), and prints the final state of every account as CSV.
@@ -140,6 +140,13 @@ possible tx IDs are deposits, which is about 103 GB of raw data.
 - **Disk-backed `TxStore`**, e.g. RocksDB, for when the deposits don't fit in memory. The
   engine stays the same, because it only uses the `TxStore` trait.
 
+### Concurrent streams
+
+If the code ran in a server handling thousands of concurrent TCP streams, each stream would
+get its own pipeline, engine and store. This assumes the streams are independent, so nothing
+is shared and nothing needs a lock. Memory is per stream, as described above, and the
+deposit store is what limits how many streams fit at once.
+
 ## Using it as a library
 
 The CLI is a thin wrapper around the library. Another program can run the same pipeline
@@ -166,6 +173,18 @@ Run everything with:
 cargo test
 ```
 
+## AI Session transcripts
+
+`docs/ai-session-transcripts/` holds the transcripts of the three main sessions:
+
+- `brainstorming-session.txt`, whose output is `docs/brainstorm_result.md`;
+- `create-impl-plan-session.txt`, whose output is `docs/impl_plan.md`;
+- `implementation-session.txt`.
+
+These are the main sessions only. The sessions of the gw-tech-lead subagent and of the
+reviewer tabs are not included, because they are harder to export. Claude Code's export
+covers only the main session; a subagent's work is kept in a separate raw log.
+
 ## AI workflow
 
 ### How the work flowed
@@ -177,9 +196,9 @@ cargo test
 
 ### Skills and agents
 
-gw-task-manager and the skills and agents it uses were created by me. 
+`gw-task-manager` and the skills and agents it uses were created by me. 
 
-They run on herdr, a terminal multiplexer and agent manager that runs each agent in its own
+They run on `herdr`, a terminal multiplexer and agent manager that runs each agent in its own
 tab. The skills use it to send a prompt to an agent in another tab and read its output back.
 This is how Claude, Codex and Cursor agents work together.
 
@@ -212,25 +231,13 @@ Models used:
 
 ### Review rounds
 
-gw-tech-lead implements the plan. Then three review rounds follow, each by a different AI,
+`gw-tech-lead` implements the plan. Then three review rounds follow, each by a different AI,
 so each round catches different things.
 
 Codex, then Cursor, then Claude review the diff. After each review the findings go back to
-gw-tech-lead, which fixes them.
+`gw-tech-lead`, which fixes them.
 
-After each round of fixes, gw-tech-lead runs the unit and integration tests.
+After each round of fixes, `gw-tech-lead` runs the unit and integration tests.
 
 All reviewers label findings on the same scale: Critical, High, Major, Minor. Only Critical,
 High and Major findings are fixed. Minor ones are listed in the summary.
-
-### Session transcripts
-
-`docs/ai-session-transcripts/` holds the transcripts of the three main sessions:
-
-- `brainstorming-session.txt`, whose output is `docs/brainstorm_result.md`;
-- `create-impl-plan-session.txt`, whose output is `docs/impl_plan.md`;
-- `implementation-session.txt`.
-
-These are the main sessions only. The sessions of the gw-tech-lead subagent and of the
-reviewer tabs are not included, because they are harder to export. Claude Code's export
-covers only the main session; a subagent's work is kept in a separate raw log.
